@@ -9,6 +9,7 @@ import {
   stemPath,
 } from '../services/stems.services.js'
 
+// GET    /api/stems/status                { ready, model }: is the Python separator installed?
 // POST   /api/stems?clip=30&device=auto   body: raw audio bytes, header X-Filename
 // GET    /api/stems/:id                   job status (poll until status !== "running")
 // GET    /api/stems/:id/:stem.wav         one stem (vocals, drums, bass, guitar, piano, other)
@@ -50,6 +51,11 @@ router.post('/', express.raw({ type: () => true, limit: '100mb' }), async (req, 
     }
     throw err
   }
+})
+
+// Lets the UI show whether the separator can run before anyone uploads.
+router.get('/status', (_req, res) => {
+  res.json({ ready: isPythonReady(), model: 'htdemucs_6s' })
 })
 
 router.get('/:id', (req, res) => {

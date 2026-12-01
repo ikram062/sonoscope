@@ -3,27 +3,17 @@ import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import NumberFlow, { type Format } from "@number-flow/react";
 import { Check, Drum, Guitar, Mic2, Music2, Pause, Piano, Play } from "lucide-react";
-import { bouncy, spring } from "../lib/motion";
+import { ease } from "../lib/motion";
 
 /* ---------- Typography ---------- */
 
+/** Small label above a heading or panel. */
 export function Eyebrow({ children, icon }: { children: ReactNode; icon?: ReactNode }) {
   return (
-    <p className="flex items-center gap-2.5 font-mono text-[11px] font-medium uppercase tracking-[.22em] text-paper/55">
-      {icon ?? <span className="h-px w-6 bg-spectrum" />}
+    <p className="flex items-center gap-2 text-xs font-medium uppercase tracking-[.08em] text-paper/45">
+      {icon}
       {children}
     </p>
-  );
-}
-
-/** Instrument Serif italic accent, optionally painted with the spectrum. */
-export function Serif({ children, spectrum = false }: { children: ReactNode; spectrum?: boolean }) {
-  return (
-    <span
-      className={`font-serif font-normal italic tracking-[-.02em] ${spectrum ? "text-spectrum pr-[.08em]" : ""}`}
-    >
-      {children}
-    </span>
   );
 }
 
@@ -43,7 +33,7 @@ export function IconFor({ stem, size = 16 }: { stem: string; size?: number }) {
 
 /* ---------- Numbers ---------- */
 
-/** Rolling-digit number (NumberFlow) in the mono face. */
+/** Rolling-digit number (NumberFlow) with tabular figures. */
 export function Num({
   value,
   format,
@@ -63,7 +53,7 @@ export function Num({
       format={format}
       suffix={suffix}
       prefix={prefix}
-      className={`font-mono tabular-nums ${className}`}
+      className={`tabular-nums ${className}`}
       willChange
     />
   );
@@ -71,7 +61,7 @@ export function Num({
 
 /* ---------- Playback ---------- */
 
-/** Small animated equaliser used for "playing" / "listening" indicators. */
+/** Small equaliser used as a "playing" indicator. */
 export function EqBars({
   className = "",
   count = 4,
@@ -100,11 +90,11 @@ export function EqBars({
   );
 }
 
-/** Round play/pause button. While playing, a spectrum ring spins around it. */
+/** Round play/pause button. */
 export function PlayButton({
   playing,
   onClick,
-  size = 48,
+  size = 40,
   label,
   color,
   disabled,
@@ -113,93 +103,46 @@ export function PlayButton({
   onClick: () => void;
   size?: number;
   label: string;
-  /** Solid colour instead of paper (e.g. a library item's hue). */
+  /** Fill colour instead of paper (e.g. a library item's genre colour). */
   color?: string;
   disabled?: boolean;
 }) {
   const icon = Math.round(size * 0.38);
   return (
-    <motion.button
+    <button
       type="button"
-      whileHover={{ scale: 1.07 }}
-      whileTap={{ scale: 0.9 }}
-      transition={spring}
       onClick={onClick}
       disabled={disabled}
       aria-label={label}
-      className="relative z-10 grid shrink-0 place-items-center rounded-full disabled:opacity-40"
-      style={{ width: size, height: size }}
+      className="relative z-10 grid shrink-0 place-items-center rounded-full text-on-accent transition-[filter,transform] duration-150 hover:brightness-90 active:scale-95 disabled:opacity-40"
+      style={{ width: size, height: size, background: color ?? "var(--color-paper)" }}
     >
-      <AnimatePresence>
-        {playing && (
-          <motion.span
-            aria-hidden
-            initial={{ opacity: 0, scale: 0.8 }}
-            animate={{ opacity: 1, scale: 1, rotate: 360 }}
-            exit={{ opacity: 0, scale: 0.8 }}
-            transition={{
-              rotate: { duration: 3, repeat: Infinity, ease: "linear" },
-              default: { duration: 0.3 },
-            }}
-            className="absolute -inset-[3px] rounded-full"
-            style={{
-              background:
-                "conic-gradient(from 0deg, #8ef0c9, #9fb4ff, #e6a8ff, #ffc29a, #8ef0c9)",
-            }}
-          />
-        )}
-      </AnimatePresence>
-      {playing && (
-        <motion.span
-          aria-hidden
-          className="absolute -inset-3 rounded-full bg-[radial-gradient(closest-side,rgba(230,168,255,.55),transparent)]"
-          animate={{ opacity: [0.35, 0.7, 0.35] }}
-          transition={{ duration: 1.6, repeat: Infinity }}
-        />
+      {playing ? (
+        <Pause size={icon} fill="currentColor" strokeWidth={0} />
+      ) : (
+        <Play size={icon} fill="currentColor" strokeWidth={0} className="ml-[8%]" />
       )}
-      <span
-        className="relative grid size-full place-items-center rounded-full text-on-accent shadow-[inset_0_-2px_0_rgba(0,0,0,.15)]"
-        style={{ background: color ?? "#f4f1ea" }}
-      >
-        <AnimatePresence mode="wait" initial={false}>
-          <motion.span
-            key={String(playing)}
-            initial={{ scale: 0, rotate: -90 }}
-            animate={{ scale: 1, rotate: 0 }}
-            exit={{ scale: 0, rotate: 90 }}
-            transition={{ duration: 0.15 }}
-            className="inline-flex"
-          >
-            {playing ? (
-              <Pause size={icon} fill="currentColor" strokeWidth={0} />
-            ) : (
-              <Play size={icon} fill="currentColor" strokeWidth={0} className="ml-[8%]" />
-            )}
-          </motion.span>
-        </AnimatePresence>
-      </span>
-    </motion.button>
+    </button>
   );
 }
 
 /* ---------- Portaled bars & toasts (escape the page's transform) ---------- */
 
 /**
- * Floating glass dock at the bottom of the viewport. Rendered in a portal so
- * page transforms don't break `position: fixed`, but it still inherits the
- * page's hidden/show/exit variants.
+ * Bottom bar for a page's main actions. Rendered in a portal so page
+ * transforms don't break `position: fixed`.
  */
 export function ActionBar({ children, width = "max-w-3xl" }: { children: ReactNode; width?: string }) {
   return createPortal(
     <motion.div
-      variants={{
-        hidden: { y: "160%", opacity: 0 },
-        show: { y: "0%", opacity: 1, transition: { ...spring, delay: 0.3 } },
-        exit: { y: "160%", opacity: 0, transition: { duration: 0.2 } },
-      }}
-      className="pointer-events-none fixed inset-x-0 bottom-0 z-40 px-3 pb-3 sm:px-6 sm:pb-6"
+      initial={{ opacity: 0, y: 12 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.25, ease, delay: 0.1 }}
+      className="pointer-events-none fixed bottom-0 left-0 right-0 z-40 px-3 pb-3 sm:px-6 sm:pb-5 lg:left-[var(--sidebar-w,0px)]"
     >
-      <div className={`pointer-events-auto glass frost mx-auto rounded-[26px] ${width}`}>
+      <div
+        className={`surface pointer-events-auto mx-auto rounded-xl bg-ink-2/95 shadow-[0_8px_30px_rgba(0,0,0,.45)] backdrop-blur ${width}`}
+      >
         {children}
       </div>
     </motion.div>,
@@ -213,20 +156,13 @@ export function Toast({ message }: { message: string | null }) {
       {message && (
         <motion.div
           role="status"
-          initial={{ opacity: 0, y: -30, scale: 0.8 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{ opacity: 0, y: -16, scale: 0.9 }}
-          transition={bouncy}
-          className="glass ring-spectrum fixed inset-x-0 top-5 z-[70] mx-auto flex w-fit items-center gap-2.5 rounded-full bg-ink-3/80 py-2 pl-2 pr-4 text-sm"
+          initial={{ opacity: 0, y: -8 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -8 }}
+          transition={{ duration: 0.2, ease }}
+          className="surface fixed inset-x-0 top-4 z-[70] mx-auto flex w-fit items-center gap-2 rounded-lg bg-ink-3 px-3.5 py-2 text-sm shadow-lg"
         >
-          <motion.span
-            initial={{ scale: 0, rotate: -90 }}
-            animate={{ scale: 1, rotate: 0 }}
-            transition={{ ...bouncy, delay: 0.1 }}
-            className="grid size-6 place-items-center rounded-full bg-spectrum text-on-accent"
-          >
-            <Check size={13} strokeWidth={3} />
-          </motion.span>
+          <Check size={15} className="text-success" />
           {message}
         </motion.div>
       )}
