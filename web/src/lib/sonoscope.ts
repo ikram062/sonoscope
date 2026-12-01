@@ -1,40 +1,35 @@
 export const genres = ["Hip-Hop", "R&B", "Lo-Fi", "Pop", "Electronic", "Other"];
 export const stems = ["Vocals", "Drums", "Bass", "Guitar", "Piano", "Other"];
 
-/** Brand colours, mirrored from index.css for places that need hex values. */
+/** The four spectrum stops. Everything colourful in the UI is one of these. */
 export const palette = {
-  brand: "#6e8efb",
-  success: "#4cc38a",
-  paper: "#ededef",
+  mint: "#8ef0c9",
+  iris: "#9fb4ff",
+  orchid: "#e6a8ff",
+  peach: "#ffc29a",
+  paper: "#f4f1ea",
 } as const;
 
-/** Muted category colours. Used to tell genres and stems apart, never as decoration. */
-const hue = {
-  violet: "#a594f9",
-  orange: "#e8a26a",
-  blue: "#6ea8f5",
-  yellow: "#d9bd5f",
-  green: "#64c79a",
-  rose: "#e48bae",
-  gray: "#a1a1aa",
-} as const;
+/** Special colour value: paint with the full spectrum gradient instead of one hue. */
+export const SPECTRUM = "spectrum";
+export const spectrumGradient = `linear-gradient(90deg, ${palette.mint}, ${palette.iris} 35%, ${palette.orchid} 68%, ${palette.peach})`;
 
 export const genreColor: Record<string, string> = {
-  "Hip-Hop": hue.orange,
-  "R&B": hue.violet,
-  "Lo-Fi": hue.blue,
-  Pop: hue.rose,
-  Electronic: hue.green,
-  Other: hue.gray,
+  "Hip-Hop": palette.peach,
+  "R&B": palette.orchid,
+  "Lo-Fi": palette.iris,
+  Pop: "#ff9fc8",
+  Electronic: palette.mint,
+  Other: palette.paper,
 };
 
 export const stemColor: Record<string, string> = {
-  Vocals: hue.violet,
-  Drums: hue.orange,
-  Bass: hue.blue,
-  Guitar: hue.yellow,
-  Piano: hue.green,
-  Other: hue.gray,
+  Vocals: palette.orchid,
+  Drums: palette.peach,
+  Bass: palette.iris,
+  Guitar: "#ffe08a",
+  Piano: palette.mint,
+  Other: "#c9c4ba",
 };
 
 export type LibraryItem = {
@@ -64,7 +59,7 @@ export const fakeLibrary: LibraryItem[] = [
     musicalKey: "F minor",
     added: "Today",
     age: 0,
-    color: genreColor["Hip-Hop"],
+    color: palette.peach,
   },
   {
     id: "velvet-room",
@@ -77,7 +72,7 @@ export const fakeLibrary: LibraryItem[] = [
     musicalKey: "A♭ major",
     added: "Yesterday",
     age: 1,
-    color: genreColor["R&B"],
+    color: palette.orchid,
   },
   {
     id: "rainy-window",
@@ -90,7 +85,7 @@ export const fakeLibrary: LibraryItem[] = [
     musicalKey: "D minor",
     added: "3 days ago",
     age: 3,
-    color: genreColor["Lo-Fi"],
+    color: palette.iris,
   },
   {
     id: "neon-signal",
@@ -103,7 +98,7 @@ export const fakeLibrary: LibraryItem[] = [
     musicalKey: "G minor",
     added: "Last week",
     age: 7,
-    color: genreColor.Electronic,
+    color: palette.mint,
   },
 ];
 

@@ -7,8 +7,9 @@ import {
   useTransform,
   type MotionValue,
 } from "motion/react";
-import { alpha, fallbackWave, formatTime, palette } from "../lib/sonoscope";
-import { ease, spring } from "../lib/motion";
+import { alpha, fallbackWave, formatTime, SPECTRUM, spectrumGradient } from "../lib/sonoscope";
+import { bouncy, easeOutExpo, spring } from "../lib/motion";
+import { ScopeCorners } from "./fx/scope";
 
 /** A playhead given as a plain number or a MotionValue (preferred: no re-renders). */
 export type Playhead = number | MotionValue<number> | null;
@@ -24,15 +25,13 @@ type WaveformProps = {
   playhead?: Playhead;
   editable?: boolean;
   compact?: boolean;
-  /** Hex colour of the loop region. */
+  /** A hex colour, or `SPECTRUM` to paint the region with the full gradient. */
   color?: string;
   minLength?: number;
-  /** Draw the surrounding panel. */
+  /** Draw the surrounding glass panel. */
   framed?: boolean;
-  /** Title shown above the waveform (non-compact only). */
+  /** Channel label shown in the scope readout (non-compact only). */
   label?: string;
-  /** Tailwind height classes for the bar row, overriding the compact/full default. */
-  heightClass?: string;
   onChange?: (start: number, end: number) => void;
   onSeek?: (pct: number) => void;
 };
@@ -74,20 +73,19 @@ export function Waveform({
   playhead = null,
   editable = false,
   compact = false,
-  color = palette.brand,
+  color = SPECTRUM,
   minLength = 4,
   framed = true,
   label,
-  heightClass,
   onChange,
   onSeek,
 }: WaveformProps) {
   const track = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState<"start" | "end" | null>(null);
   const regionTransition = dragging ? { duration: 0 } : spring;
+  const isSpectrum = color === SPECTRUM;
   const n = bars.length;
   const showHead = playhead != null;
-  const hasRegion = start > 0 || end < 100;
 
   // Playback is driven by a MotionValue, so the playhead moves without React renders.
   const head = usePlayheadValue(playhead);
@@ -99,17 +97,35 @@ export function Waveform({
   );
   const timecode = useTransform(head, (v) => formatTime((v / 100) * duration));
 
-  const regionFill = alpha(color, 0.08);
-  const edge = alpha(color, 0.35);
+  const regionFill = isSpectrum
+    ? "linear-gradient(90deg, rgba(142,240,201,.10), rgba(159,180,255,.08), rgba(230,168,255,.08), rgba(255,194,154,.10))"
+    : `linear-gradient(180deg, ${alpha(color, 0.14)}, ${alpha(color, 0.05)})`;
+  const glow = isSpectrum
+    ? "radial-gradient(closest-side, rgba(159,180,255,.22), rgba(230,168,255,.08) 60%, transparent)"
+    : `radial-gradient(closest-side, ${alpha(color, 0.28)}, transparent)`;
+  const edge = isSpectrum ? "rgba(255,255,255,.16)" : alpha(color, 0.35);
+  const solid = isSpectrum ? "#f4f1ea" : color;
 
+  // The spectrum is stretched across the loop region (not the whole track), so
+  // every loop shows the full gradient. Each bar paints its own slice of it.
   const centre = (i: number) => ((i + 0.5) / n) * 100;
   const isActive = (i: number) => centre(i) >= start && centre(i) <= end;
+  const first = bars.findIndex((_, i) => centre(i) >= start);
+  const count = Math.max(1, bars.filter((_, i) => isActive(i)).length);
+  const activePaint = (i: number): CSSProperties =>
+    isSpectrum
+      ? {
+          backgroundImage: spectrumGradient,
+          backgroundSize: `${count * 100}% 100%`,
+          backgroundPosition: `${((i - first) / Math.max(1, count - 1)) * 100}% 0`,
+        }
+      : { background: color };
   const basePaint = (i: number): CSSProperties =>
     isActive(i)
-      ? { background: color, opacity: showHead ? 0.4 : 1, transition: "opacity .2s" }
-      : { background: "rgba(237,237,239,.16)" };
+      ? { ...activePaint(i), opacity: showHead ? 0.36 : 1, transition: "opacity .3s" }
+      : { background: "rgba(244,241,234,.15)" };
   const playedPaint = (i: number): CSSProperties =>
-    isActive(i) ? { background: color } : { visibility: "hidden" };
+    isActive(i) ? activePaint(i) : { visibility: "hidden" };
 
   const pctFromEvent = (clientX: number) => {
     const r = track.current!.getBoundingClientRect();
@@ -151,16 +167,21 @@ export function Waveform({
     },
   });
 
-  const barRow = `flex items-center gap-[2px] sm:gap-[3px] ${heightClass ?? (compact ? "h-14" : "h-32 sm:h-40")}`;
+  const barRow = `flex items-center gap-[2px] sm:gap-[3px] ${compact ? "h-14" : "h-32 sm:h-40"}`;
 
   return (
     <div
-      className={`relative select-none ${framed ? `surface rounded-xl ${compact ? "p-3" : "p-5 sm:p-6"}` : ""}`}
+      className={`relative select-none ${framed ? `glass rounded-[22px] ${compact ? "p-3" : "p-5 sm:p-8"}` : ""}`}
     >
+      {!compact && framed && <ScopeCorners />}
+
       {!compact && label && (
-        <div className="mb-5 flex items-center justify-between gap-4 text-xs text-paper/45">
-          <span className="truncate">{label}</span>
-          <span className="shrink-0 font-mono tabular-nums">
+        <div className="mb-6 flex items-center justify-between gap-4 font-mono text-[10px] uppercase tracking-[.2em] text-paper/35">
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="size-1.5 shrink-0 rounded-full bg-mint shadow-[0_0_8px_#8ef0c9]" />
+            <span className="truncate">{label}</span>
+          </span>
+          <span className="shrink-0 tabular-nums text-paper/55">
             <motion.span>{timecode}</motion.span> / {formatTime(duration)}
           </span>
         </div>
@@ -171,22 +192,44 @@ export function Waveform({
         onClick={(e) => onSeek?.(pctFromEvent(e.clientX))}
         className={`relative ${onSeek ? "cursor-pointer" : ""}`}
       >
-        {/* Loop region (omitted when it spans the whole track). */}
-        {hasRegion && (
-          <motion.div
-            className={`absolute ${compact ? "inset-y-[-4px] rounded-md" : "inset-y-[-8px] rounded-lg"}`}
-            initial={false}
-            animate={{ left: `${start}%`, width: `${end - start}%` }}
-            transition={regionTransition}
-            style={{ background: regionFill, boxShadow: `inset 0 0 0 1px ${edge}` }}
-          />
+        {/* Oscilloscope graticule + zero line. */}
+        {!compact && (
+          <div
+            aria-hidden
+            className="pointer-events-none absolute inset-x-0 inset-y-[-12px] [mask-image:radial-gradient(80%_100%_at_50%_50%,#000_45%,transparent)]"
+            style={{
+              backgroundImage:
+                "linear-gradient(rgba(255,255,255,.05) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.05) 1px, transparent 1px)",
+              backgroundSize: "5% 25%",
+            }}
+          >
+            <span className="absolute inset-x-0 top-1/2 h-px bg-white/[.08]" />
+          </div>
         )}
 
+        {/* Loop region: a soft glow underneath and a tinted window on top. */}
+        <motion.div
+          aria-hidden
+          className="absolute -inset-y-8"
+          initial={false}
+          animate={{ left: `${start - 4}%`, width: `${end - start + 8}%` }}
+          transition={regionTransition}
+          style={{ background: glow }}
+        />
+        <motion.div
+          className={`absolute ${compact ? "inset-y-[-4px] rounded-lg" : "inset-y-[-10px] rounded-xl"}`}
+          initial={false}
+          animate={{ left: `${start}%`, width: `${end - start}%` }}
+          transition={regionTransition}
+          style={{ background: regionFill, boxShadow: `inset 0 0 0 1px ${edge}` }}
+        />
+
+        {/* One wipe-in for the whole waveform instead of a per-bar animation. */}
         <motion.div
           className="relative"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ duration: 0.3, ease }}
+          initial={{ clipPath: "inset(0% 100% 0% 0%)" }}
+          animate={{ clipPath: "inset(0% 0% 0% 0%)" }}
+          transition={{ duration: 1.1, ease: easeOutExpo }}
         >
           <Bars bars={bars} paint={basePaint} className={barRow} />
           {showHead && (
@@ -200,9 +243,13 @@ export function Waveform({
               initial={{ opacity: 0, scaleY: 0 }}
               animate={{ opacity: 1, scaleY: 1 }}
               exit={{ opacity: 0, scaleY: 0 }}
-              className={`pointer-events-none absolute w-[2px] -translate-x-1/2 rounded-full bg-paper ${compact ? "inset-y-[-6px]" : "inset-y-[-12px]"}`}
+              className={`pointer-events-none absolute w-[2px] -translate-x-1/2 rounded-full bg-paper shadow-[0_0_14px_2px_rgba(255,255,255,.55)] ${compact ? "inset-y-[-6px]" : "inset-y-[-16px]"}`}
               style={{ left: headLeft }}
-            />
+            >
+              {!compact && (
+                <span className="absolute -top-1 left-1/2 size-2.5 -translate-x-1/2 rounded-full bg-paper" />
+              )}
+            </motion.div>
           )}
         </AnimatePresence>
 
@@ -214,21 +261,21 @@ export function Waveform({
                 <motion.div
                   key={which}
                   {...handleProps(which)}
-                  initial={{ opacity: 0, left: `${at}%` }}
-                  animate={{ opacity: 1, left: `${at}%` }}
-                  exit={{ opacity: 0 }}
-                  transition={{ default: { duration: 0.2, delay: i * 0.04 }, left: regionTransition }}
+                  initial={{ opacity: 0, scale: 0.3, left: `${at}%` }}
+                  animate={{ opacity: 1, scale: 1, left: `${at}%` }}
+                  exit={{ opacity: 0, scale: 0.3 }}
+                  transition={{ default: { ...bouncy, delay: i * 0.06 }, left: regionTransition }}
                   className="group/handle absolute inset-y-[-22px] z-10 w-8 -translate-x-1/2 cursor-ew-resize touch-none outline-none"
                 >
                   <span
                     className="absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 rounded-full"
-                    style={{ background: color }}
+                    style={{ background: solid, boxShadow: `0 0 16px ${alpha(solid, 0.7)}` }}
                   />
                   <motion.span
                     animate={{ scale: dragging === which ? 1.15 : 1 }}
                     transition={spring}
-                    className="absolute left-1/2 top-1/2 grid h-9 w-3.5 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-[4px] ring-4 ring-transparent transition-shadow group-hover/handle:ring-white/15 group-focus-visible/handle:ring-white/40"
-                    style={{ background: color }}
+                    className="absolute left-1/2 top-1/2 grid h-10 w-4 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full shadow-[0_6px_20px_rgba(0,0,0,.5)] ring-4 ring-transparent transition-shadow group-hover/handle:ring-white/15 group-focus-visible/handle:ring-white/40"
+                    style={{ background: solid }}
                   >
                     <span className="flex gap-[2px]">
                       <span className="h-3.5 w-px bg-on-accent/50" />
@@ -237,7 +284,7 @@ export function Waveform({
                   </motion.span>
                   <motion.span
                     animate={{ opacity: dragging === which ? 1 : 0.75, y: dragging === which ? -4 : 0 }}
-                    className="absolute -top-7 left-1/2 -translate-x-1/2 rounded border border-white/10 bg-ink-3 px-1.5 py-0.5 font-mono text-[10px] text-paper/85"
+                    className="absolute -top-7 left-1/2 -translate-x-1/2 rounded-md border border-white/10 bg-ink-3 px-1.5 py-0.5 font-mono text-[10px] text-paper/85"
                   >
                     {formatTime((at / 100) * duration)}
                   </motion.span>
@@ -248,10 +295,10 @@ export function Waveform({
       </div>
 
       {!compact && (
-        <div className="mt-5 flex items-center justify-between font-mono text-[11px] text-paper/35">
+        <div className="mt-6 flex items-center justify-between font-mono text-[10px] tracking-[.18em] text-paper/30">
           <span>00:00</span>
-          <span className="flex items-center gap-2 text-paper/70">
-            <span className="size-1.5 rounded-full" style={{ background: color }} />
+          <span className="flex items-center gap-2 rounded-full border border-white/[.07] bg-white/[.03] px-2.5 py-1 text-paper/70">
+            <span className="size-1.5 rounded-full" style={{ background: isSpectrum ? spectrumGradient : color }} />
             {formatTime((start / 100) * duration)} — {formatTime((end / 100) * duration)}
           </span>
           <span>{formatTime(duration)}</span>

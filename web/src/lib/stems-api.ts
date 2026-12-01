@@ -61,17 +61,3 @@ export function deleteSeparation(id: string) {
 export function estimateSeconds(audioSeconds: number) {
   return 4 + audioSeconds * 0.33;
 }
-
-export type SeparatorStatus = "checking" | "online" | "not-installed" | "offline";
-
-/** Whether the stem server is reachable and has the Python separator installed. */
-export async function getSeparatorStatus(): Promise<SeparatorStatus> {
-  try {
-    const res = await fetch("/api/stems/status");
-    if (!res.ok) return "offline";
-    const body = (await res.json()) as { ready?: boolean };
-    return body.ready ? "online" : "not-installed";
-  } catch {
-    return "offline";
-  }
-}

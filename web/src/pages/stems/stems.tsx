@@ -1,16 +1,18 @@
-import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { AnimatePresence, motion, useAnimationFrame, useMotionValue, useTransform, type MotionValue } from "motion/react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { AnimatePresence, motion, useAnimationFrame, useMotionValue, useTransform } from "motion/react";
 import Slider from "@mui/material/Slider";
 import Tooltip from "@mui/material/Tooltip";
 import {
-  Check,
+  AudioLines,
   CircleAlert,
   Cpu,
   Download,
   FileAudio,
+  Headphones,
   Info,
   RotateCcw,
   Scissors,
+  SlidersHorizontal,
   Split,
   Trash2,
   Upload,
@@ -18,10 +20,11 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
-import { Eyebrow, IconFor, Num, PlayButton } from "../../components/ui";
+import { Waveform } from "../../components/waveform";
+import { ActionBar, EqBars, Eyebrow, IconFor, Num, PlayButton, Serif } from "../../components/ui";
 import { btn } from "../../lib/styles";
 import { alpha, formatBytes, formatTime, stemColor } from "../../lib/sonoscope";
-import { ease, fadeUp, stagger } from "../../lib/motion";
+import { bouncy, easeOutExpo, fadeUp, press, spring, stagger } from "../../lib/motion";
 import {
   STEM_KEYS,
   StemApiError,
@@ -33,7 +36,6 @@ import {
   type StemKey,
 } from "../../lib/stems-api";
 import { useStemPlayer, type PlayerSource } from "../../lib/use-stem-player";
-import { areaPath } from "../../lib/demo-waves";
 
 const MAX_BYTES = 100 * 1024 * 1024;
 const AUDIO_EXT = /\.(wav|mp3|aiff?|flac|m4a|aac|ogg)$/i;
@@ -52,12 +54,6 @@ const DEVICES = [
 ];
 
 const label = (k: StemKey) => k[0].toUpperCase() + k.slice(1);
-const fade = {
-  initial: { opacity: 0 },
-  animate: { opacity: 1 },
-  exit: { opacity: 0 },
-  transition: { duration: 0.15, ease },
-};
 
 type Phase = "idle" | "uploading" | "running" | "done" | "error";
 
@@ -68,17 +64,16 @@ function Segmented<T extends string | number | null>({
   value,
   onChange,
   disabled,
+  id,
 }: {
   options: { label: string; value: T; hint?: string }[];
   value: T;
   onChange: (v: T) => void;
   disabled?: boolean;
+  id: string;
 }) {
   return (
-    <div
-      role="radiogroup"
-      className={`inline-flex flex-wrap gap-0.5 rounded-lg border border-white/10 bg-ink p-0.5 ${disabled ? "opacity-40" : ""}`}
-    >
+    <div role="radiogroup" className={`flex flex-wrap gap-1 rounded-full border border-white/[.08] bg-white/[.02] p-1 ${disabled ? "opacity-40" : ""}`}>
       {options.map((o) => {
         const on = o.value === value;
         const button = (
@@ -89,9 +84,12 @@ function Segmented<T extends string | number | null>({
             aria-checked={on}
             disabled={disabled}
             onClick={() => onChange(o.value)}
-            className={`h-7 rounded-md px-3 text-xs transition-colors ${on ? "bg-white/[.12] font-medium text-paper" : "text-paper/55 hover:text-paper"}`}
+            className={`relative h-8 rounded-full px-3.5 text-xs transition-colors ${on ? "text-on-accent" : "text-paper/55 hover:text-paper"}`}
           >
-            {o.label}
+            {on && (
+              <motion.span layoutId={`seg-${id}`} transition={spring} className="absolute inset-0 rounded-full bg-paper" />
+            )}
+            <span className="relative">{o.label}</span>
           </button>
         );
         return o.hint ? (
@@ -108,8 +106,8 @@ function Segmented<T extends string | number | null>({
 
 function Setting({ icon, title, children }: { icon: ReactNode; title: string; children: ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-3">
-      <span className="flex shrink-0 items-center gap-2 text-sm text-paper/60">
+    <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+      <span className="flex items-center gap-2 font-mono text-[10px] uppercase tracking-[.2em] text-paper/40">
         {icon}
         {title}
       </span>
@@ -122,7 +120,7 @@ function Dropzone({ onFile, error }: { onFile: (f?: File) => void; error: boolea
   const input = useRef<HTMLInputElement>(null);
   const [drag, setDrag] = useState(false);
   return (
-    <div
+    <motion.div
       role="button"
       tabIndex={0}
       aria-label="Upload an audio file"
@@ -143,7 +141,10 @@ function Dropzone({ onFile, error }: { onFile: (f?: File) => void; error: boolea
         onFile(e.dataTransfer.files[0]);
       }}
       onClick={() => input.current?.click()}
-      className={`cursor-pointer rounded-lg border border-dashed px-4 py-8 text-center transition-colors ${drag ? "border-brand bg-brand/[.06]" : error ? "border-danger/50 bg-danger/[.04]" : "border-white/15 bg-ink hover:border-white/30"}`}
+      animate={{ scale: drag ? 1.015 : 1 }}
+      whileHover="hover"
+      transition={spring}
+      className={`group relative cursor-pointer overflow-hidden rounded-[28px] border border-dashed px-6 py-16 text-center transition-colors duration-500 sm:py-20 ${drag ? "border-iris/70 bg-iris/[.07]" : error ? "border-danger/40 bg-danger/[.04]" : "border-white/15 bg-white/[.015] hover:bg-white/[.035]"}`}
     >
       <input
         ref={input}
@@ -155,12 +156,29 @@ function Dropzone({ onFile, error }: { onFile: (f?: File) => void; error: boolea
           e.target.value = "";
         }}
       />
-      <span className="mx-auto grid size-11 place-items-center rounded-lg bg-white/[.06] text-paper/70">
-        <Upload size={19} />
-      </span>
-      <p className="mt-3 text-sm font-medium text-paper/90">{drag ? "Drop to upload" : "Drop a song or click to browse"}</p>
-      <p className="mt-1 text-xs text-paper/45">MP3, WAV, FLAC, M4A, AIFF · 10 s to 10 min</p>
-    </div>
+      <motion.span
+        variants={{ hover: { y: -4, rotate: -6 } }}
+        transition={spring}
+        className={`relative mx-auto grid size-16 place-items-center rounded-2xl transition-colors duration-300 ${drag ? "bg-spectrum text-on-accent" : "glass text-paper/70 group-hover:text-paper"}`}
+      >
+        <Upload size={24} />
+      </motion.span>
+      <p className="relative mt-7 text-xl font-medium tracking-[-.02em] text-paper/85">
+        {drag ? (
+          <>
+            Let it <Serif spectrum>go.</Serif>
+          </>
+        ) : (
+          <>
+            Drop a song here, or{" "}
+            <span className="text-spectrum underline decoration-white/20 underline-offset-[6px]">browse</span>
+          </>
+        )}
+      </p>
+      <p className="relative mt-3 font-mono text-[11px] uppercase tracking-[.18em] text-paper/30">
+        MP3 · WAV · FLAC · M4A · AIFF — 10 s to 10 min, up to 100 MB
+      </p>
+    </motion.div>
   );
 }
 
@@ -176,97 +194,48 @@ function Progress({ job, startedAt, audioSeconds, uploading }: { job: StemJob | 
   const over = elapsed > estimate * 1.3;
 
   return (
-    <div className="flex w-full flex-wrap items-center gap-x-4 gap-y-2">
-      <div className="min-w-0 flex-1">
-        <p className="text-sm font-medium text-paper/85">
-          {uploading ? "Uploading…" : "Separating stems…"}{" "}
-          <span className="font-normal text-paper/45">{job?.fileName}</span>
-        </p>
-        <div className="mt-2 h-1 overflow-hidden rounded-full bg-white/[.07]">
-          <motion.div
-            className="h-full rounded-full bg-brand"
-            animate={{ width: `${pct}%` }}
-            transition={{ duration: 0.4, ease: "linear" }}
-          />
+    <div className="glass relative overflow-hidden rounded-[28px] bg-ink-2/40 p-6 sm:p-8">
+      <div className="flex flex-wrap items-end justify-between gap-6">
+        <div>
+          <Eyebrow icon={<EqBars count={3} className="h-3 text-mint" barClassName="w-[2px]" />}>
+            {uploading ? "Uploading" : "Separating with htdemucs_6s"}
+          </Eyebrow>
+          <p className="mt-4 truncate text-2xl font-medium tracking-[-.03em] text-paper/90">{job?.fileName ?? "…"}</p>
         </div>
+        <p className="text-right">
+          <Num value={Math.floor(elapsed)} suffix=" s" className="text-4xl font-semibold tracking-[-.04em]" />
+          <span className="mt-1 block font-mono text-[11px] text-paper/40">
+            {over ? "taking longer than usual" : `≈ ${Math.round(estimate)} s on an M3 Pro CPU`}
+          </span>
+        </p>
       </div>
-      <p className="text-right text-xs text-paper/45">
-        <Num value={Math.floor(elapsed)} suffix=" s" className="text-sm font-medium text-paper/85" />
-        <span className="ml-1.5">{over ? "· taking longer than usual" : `of about ${Math.round(estimate)} s`}</span>
-      </p>
-    </div>
-  );
-}
 
-const LANE_H = "h-14 xl:h-20 2xl:h-24";
+      <div className="mt-8 h-1.5 overflow-hidden rounded-full bg-white/[.06]">
+        <motion.div
+          className="h-full rounded-full bg-spectrum"
+          animate={{ width: `${pct}%` }}
+          transition={{ duration: 0.4, ease: "linear" }}
+        />
+      </div>
 
-/** One stem's waveform: dim overall, lit up to the playhead. Click to seek. */
-function StemLane({
-  peaks,
-  color,
-  head,
-  onSeek,
-}: {
-  peaks: number[];
-  color: string;
-  head: MotionValue<number>;
-  onSeek: (pct: number) => void;
-}) {
-  const d = useMemo(() => areaPath(peaks.map((p) => p / 100)), [peaks]);
-  const played = useTransform(head, (v) => v * 10);
-  const left = useTransform(head, (v) => `${v}%`);
-  const clipId = useId();
-  return (
-    <div
-      onClick={(e) => {
-        const r = e.currentTarget.getBoundingClientRect();
-        onSeek(Math.max(0, Math.min(100, ((e.clientX - r.left) / r.width) * 100)));
-      }}
-      className={`relative ${LANE_H} cursor-pointer overflow-hidden rounded-md border`}
-      style={{ background: alpha(color, 0.05), borderColor: alpha(color, 0.18) }}
-    >
-      <svg viewBox="0 0 1000 100" preserveAspectRatio="none" className="absolute inset-0 size-full" aria-hidden>
-        <defs>
-          <clipPath id={clipId}>
-            <motion.rect x="0" y="0" height="100" width={played} />
-          </clipPath>
-        </defs>
-        <path d={d} fill={color} opacity=".4" />
-        <path d={d} fill={color} clipPath={`url(#${clipId})`} />
-      </svg>
-      <motion.span aria-hidden className="absolute inset-y-0 w-px bg-paper" style={{ left }} />
-    </div>
-  );
-}
-
-/** The mixer's shape before there is anything in it. */
-function EmptyLanes({ working }: { working: boolean }) {
-  return (
-    <div className="divide-y divide-white/[.05]">
-      {STEM_KEYS.map((k, i) => {
-        const name = label(k);
-        const c = stemColor[name];
-        return (
-          <div key={k} className="grid grid-cols-[8rem_1fr] items-center gap-4 px-4 py-3 sm:px-5">
-            <div className="flex items-center gap-2.5 text-sm text-paper/45">
-              <span className="grid size-7 place-items-center rounded-md" style={{ background: alpha(c, 0.08), color: alpha(c, 0.7) }}>
-                <IconFor stem={name} size={14} />
+      <div className="mt-8 grid grid-cols-3 gap-2 sm:grid-cols-6">
+        {STEM_KEYS.map((k, i) => {
+          const c = stemColor[label(k)];
+          return (
+            <motion.div
+              key={k}
+              animate={{ opacity: [0.35, 0.9, 0.35] }}
+              transition={{ duration: 2.2, repeat: Infinity, delay: i * 0.2 }}
+              className="flex items-center gap-2 rounded-2xl border border-white/[.06] bg-white/[.02] px-3 py-2.5 text-xs text-paper/70"
+            >
+              <span style={{ color: c }} className="inline-flex">
+                <IconFor stem={label(k)} size={14} />
               </span>
-              {name}
-            </div>
-            <div className={`relative ${LANE_H} overflow-hidden rounded-md border border-dashed border-white/[.08]`}>
-              {working && (
-                <motion.div
-                  className="absolute inset-y-0 w-1/3"
-                  style={{ background: `linear-gradient(90deg, transparent, ${alpha(c, 0.12)}, transparent)` }}
-                  animate={{ left: ["-35%", "100%"] }}
-                  transition={{ duration: 1.8, repeat: Infinity, ease: "easeInOut", delay: i * 0.12 }}
-                />
-              )}
-            </div>
-          </div>
-        );
-      })}
+              {label(k)}
+            </motion.div>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -322,166 +291,223 @@ function Mixer({ job, file, onDiscard }: { job: StemJob; file: File | null; onDi
 
   return (
     <>
-      <div className="surface overflow-hidden rounded-2xl">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-3 border-b border-white/[.07] bg-ink-3/50 px-4 py-3">
+      <motion.div variants={stagger(0.08)} initial="hidden" animate="show" className="space-y-6">
+        <motion.div variants={fadeUp} className="glass rounded-[28px] bg-ink-2/40 p-6 sm:p-8">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <Eyebrow icon={<SlidersHorizontal size={13} className="text-iris" />}>Stem mixer</Eyebrow>
+            <div className="flex items-center gap-3">
+              <AnimatePresence>
+                {mode === "stems" && (solo || muted.length > 0) && (
+                  <motion.button
+                    type="button"
+                    initial={{ opacity: 0, x: 8 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    exit={{ opacity: 0, x: 8 }}
+                    whileTap={{ scale: 0.9 }}
+                    onClick={() => {
+                      setSolo(null);
+                      setMuted([]);
+                    }}
+                    className="rounded-full px-2.5 py-1 text-xs text-paper/45 transition-colors hover:bg-white/[.06] hover:text-paper"
+                  >
+                    Reset
+                  </motion.button>
+                )}
+              </AnimatePresence>
+              {hasOriginal && (
+                <Segmented
+                  id="ab"
+                  value={mode}
+                  onChange={setMode}
+                  options={[
+                    { label: "Stems", value: "stems", hint: "Hear your mix of the six stems" },
+                    { label: "Original", value: "original", hint: "A/B against the song you uploaded" },
+                  ]}
+                />
+              )}
+            </div>
+          </div>
+
+          {!player.ready ? (
+            <div className="mt-8">
+              <p className="font-mono text-xs text-paper/45">
+                Loading stems into the mixer… {player.loaded}/{player.total}
+              </p>
+              <div className="mt-3 h-1 overflow-hidden rounded-full bg-white/[.06]">
+                <motion.div
+                  className="h-full rounded-full bg-spectrum"
+                  animate={{ width: `${(player.loaded / Math.max(1, player.total)) * 100}%` }}
+                  transition={spring}
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="mt-6 space-y-1">
+              {stemsFailed.length > 0 && (
+                <p role="alert" className="mb-3 flex items-center gap-2 text-sm text-danger">
+                  <CircleAlert size={15} /> Couldn't load: {stemsFailed.join(", ")}
+                </p>
+              )}
+              {STEM_KEYS.map((k) => {
+                const track = player.tracks.find((t) => t.key === k);
+                if (!track) return null;
+                const name = label(k);
+                const c = stemColor[name];
+                const on = mode === "stems" && audible(k);
+                const isMuted = muted.includes(k);
+                return (
+                  <div
+                    key={k}
+                    className="grid grid-cols-[auto_1fr_auto] items-center gap-x-3 gap-y-2 rounded-2xl px-2 py-2 transition-colors hover:bg-white/[.025] sm:grid-cols-[8.5rem_1fr_9rem_auto]"
+                  >
+                    <motion.div animate={{ opacity: on ? 1 : 0.4 }} className="flex items-center gap-3">
+                      <motion.span
+                        animate={{ scale: solo === k ? 1.2 : 1 }}
+                        transition={bouncy}
+                        className="grid size-8 shrink-0 place-items-center rounded-xl"
+                        style={{ background: alpha(c, on ? 0.14 : 0.05), color: on ? c : "rgba(244,241,234,.4)" }}
+                      >
+                        <IconFor stem={name} size={14} />
+                      </motion.span>
+                      <span className="flex items-center gap-1.5 text-xs text-paper/75">
+                        {name}
+                        {player.isPlaying && on && (
+                          <span style={{ color: c }}>
+                            <EqBars count={3} className="h-2" barClassName="w-[2px]" />
+                          </span>
+                        )}
+                        {k === "piano" && (
+                          <Tooltip title="htdemucs_6s's piano stem is its weakest: expect bleed from guitar/keys/synths, or near silence. Don't trust it on its own.">
+                            <span className="inline-flex cursor-help text-paper/35 hover:text-paper/70">
+                              <Info size={12} />
+                            </span>
+                          </Tooltip>
+                        )}
+                      </span>
+                    </motion.div>
+
+                    <motion.div
+                      animate={{ opacity: on ? 1 : 0.35 }}
+                      className="col-span-3 row-start-2 min-w-0 sm:col-span-1 sm:row-start-auto"
+                    >
+                      <Waveform
+                        compact
+                        framed={false}
+                        bars={track.peaks}
+                        start={0}
+                        end={100}
+                        color={c}
+                        duration={player.duration}
+                        playhead={head}
+                        onSeek={seekPct}
+                      />
+                    </motion.div>
+
+                    <Slider
+                      aria-label={`${name} volume`}
+                      value={vol[k]}
+                      disabled={!on}
+                      valueLabelDisplay="auto"
+                      onChange={(_, v) => setVol((cur) => ({ ...cur, [k]: v as number }))}
+                      style={{ "--slider-fill": c, "--slider-glow": alpha(c, 0.55) } as CSSProperties}
+                      className="hidden min-w-0 sm:block"
+                    />
+
+                    <div className="flex items-center justify-end gap-0.5">
+                      <Tooltip title={isMuted ? "Unmute" : "Mute"}>
+                        <motion.button
+                          type="button"
+                          whileTap={{ scale: 0.8 }}
+                          disabled={mode !== "stems"}
+                          aria-label={`${isMuted ? "Unmute" : "Mute"} ${name}`}
+                          aria-pressed={isMuted}
+                          onClick={() => setMuted((m) => (m.includes(k) ? m.filter((x) => x !== k) : [...m, k]))}
+                          animate={{
+                            backgroundColor: isMuted ? "rgba(255,138,138,.15)" : "rgba(255,255,255,0)",
+                            color: isMuted ? "#ff8a8a" : "rgba(244,241,234,.4)",
+                          }}
+                          className="grid size-8 place-items-center rounded-full hover:text-paper disabled:opacity-40"
+                        >
+                          {isMuted ? <VolumeX size={14} /> : <Volume2 size={14} />}
+                        </motion.button>
+                      </Tooltip>
+                      <Tooltip title={solo === k ? "Unsolo" : "Solo"}>
+                        <motion.button
+                          type="button"
+                          whileTap={{ scale: 0.8 }}
+                          disabled={mode !== "stems"}
+                          aria-label={`Solo ${name}`}
+                          aria-pressed={solo === k}
+                          onClick={() => setSolo((x) => (x === k ? null : k))}
+                          animate={{
+                            backgroundColor: solo === k ? c : alpha(c, 0),
+                            color: solo === k ? "#0a0a0f" : "rgba(244,241,234,.4)",
+                          }}
+                          className="grid size-8 place-items-center rounded-full font-mono text-[11px] font-semibold hover:text-paper disabled:opacity-40"
+                        >
+                          S
+                        </motion.button>
+                      </Tooltip>
+                      <Tooltip title={`Download ${name}.wav`}>
+                        <a
+                          href={job.stems![k]}
+                          download={`${base} - ${name}.wav`}
+                          aria-label={`Download ${name}`}
+                          className="grid size-8 place-items-center rounded-full text-paper/40 transition-colors hover:bg-white/[.06] hover:text-paper"
+                        >
+                          <Download size={14} />
+                        </a>
+                      </Tooltip>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </motion.div>
+
+        <motion.p variants={fadeUp} className="flex items-start gap-2 px-2 text-xs leading-5 text-paper/35">
+          <Info size={13} className="mt-0.5 shrink-0" />
+          Stems are 16-bit WAVs at the song's sample rate. They're deleted from the server when you leave this page,
+          start a new track, or after an hour.
+        </motion.p>
+      </motion.div>
+
+      {/* ActionBar animates via inherited variants; the mixer mounts after the
+          page's enter animation, so give it its own hidden -> show trigger. */}
+      <motion.div initial="hidden" animate="show">
+      <ActionBar width="max-w-4xl">
+        <div className="flex items-center gap-3 p-2.5 pl-3 sm:gap-4 sm:pl-4">
           <PlayButton
             playing={player.isPlaying}
             onClick={player.toggle}
             disabled={!player.ready}
             label={player.isPlaying ? "Pause" : "Play"}
-            size={36}
+            size={46}
           />
-          <p className="font-mono text-sm tabular-nums text-paper/90">
-            <motion.span>{timecode}</motion.span>
-            <span className="text-paper/40"> / {formatTime(player.duration)}</span>
-          </p>
-          <div className="hidden min-w-0 flex-1 md:block">
-            <p className="truncate text-sm text-paper/80">{job.fileName}</p>
-            <p className="text-xs text-paper/45">
-              Separated in {job.runtimeSeconds?.toFixed(1)} s on {job.device}
-              {job.clipSeconds ? ` · first ${job.clipSeconds} s` : ""}
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-sm text-paper/85">{job.fileName}</p>
+            <p className="mt-0.5 font-mono text-[11px] tabular-nums text-paper/40">
+              <motion.span>{timecode}</motion.span> / {formatTime(player.duration)}
+              <span className="hidden sm:inline">
+                {" "}· {mode === "original" ? "original" : solo ? `solo ${solo}` : `${STEM_KEYS.filter(audible).length}/6 stems`}
+              </span>
             </p>
           </div>
-          <div className="ml-auto flex items-center gap-2">
-            {mode === "stems" && (solo || muted.length > 0) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSolo(null);
-                  setMuted([]);
-                }}
-                className={`${btn.ghost} h-8 text-xs`}
-              >
-                Reset
-              </button>
-            )}
-            {hasOriginal && (
-              <Segmented
-                value={mode}
-                onChange={setMode}
-                options={[
-                  { label: "Stems", value: "stems", hint: "Hear your mix of the six stems" },
-                  { label: "Original", value: "original", hint: "Compare with the song you uploaded" },
-                ]}
-              />
-            )}
-            <Tooltip title="Delete these stems and separate another song" describeChild>
-              <button type="button" onClick={onDiscard} className={`${btn.secondary} h-8 px-3 text-xs`}>
-                <Trash2 size={14} /> New song
-              </button>
-            </Tooltip>
-          </div>
+          <span className="hidden items-center gap-1.5 rounded-full border border-white/[.07] bg-white/[.03] px-3 py-1.5 font-mono text-[11px] text-paper/55 md:flex">
+            <Headphones size={12} className="text-mint" />
+            {job.runtimeSeconds?.toFixed(1)} s on {job.device}
+            {job.clipSeconds ? ` · ${job.clipSeconds} s clip` : ""}
+          </span>
+          <Tooltip title="Delete these stems and separate another song" describeChild>
+            <motion.button {...press} type="button" onClick={onDiscard} className={`${btn.secondary} px-4 sm:px-5`}>
+              <Trash2 size={15} />
+              <span className="hidden sm:inline">New song</span>
+            </motion.button>
+          </Tooltip>
         </div>
-
-        {!player.ready ? (
-          <div className="px-5 py-8">
-            <p className="text-sm text-paper/55">
-              Loading stems… {player.loaded}/{player.total}
-            </p>
-            <div className="mt-3 h-1 overflow-hidden rounded-full bg-white/[.07]">
-              <motion.div
-                className="h-full rounded-full bg-brand"
-                animate={{ width: `${(player.loaded / Math.max(1, player.total)) * 100}%` }}
-                transition={{ duration: 0.2 }}
-              />
-            </div>
-          </div>
-        ) : (
-          <div className="divide-y divide-white/[.05]">
-            {stemsFailed.length > 0 && (
-              <p role="alert" className="flex items-center gap-2 px-5 py-3 text-sm text-danger">
-                <CircleAlert size={15} /> Couldn't load: {stemsFailed.join(", ")}
-              </p>
-            )}
-            {STEM_KEYS.map((k) => {
-              const track = player.tracks.find((t) => t.key === k);
-              if (!track) return null;
-              const name = label(k);
-              const c = stemColor[name];
-              const on = mode === "stems" && audible(k);
-              const isMuted = muted.includes(k);
-              return (
-                <div
-                  key={k}
-                  className="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-2 px-4 py-3 sm:grid-cols-[8rem_1fr_8rem_auto] sm:px-5"
-                >
-                  <div className={`flex items-center gap-2.5 transition-opacity ${on ? "" : "opacity-40"}`}>
-                    <span
-                      className="grid size-7 shrink-0 place-items-center rounded-md"
-                      style={{ background: alpha(c, 0.12), color: c }}
-                    >
-                      <IconFor stem={name} size={14} />
-                    </span>
-                    <span className="text-sm text-paper/85">{name}</span>
-                    {k === "piano" && (
-                      <Tooltip title="The piano stem is the model's weakest. Expect bleed from guitar, keys or synths, or near silence.">
-                        <span className="inline-flex cursor-help text-paper/40 hover:text-paper/70">
-                          <Info size={13} />
-                        </span>
-                      </Tooltip>
-                    )}
-                  </div>
-
-                  <div
-                    className={`col-span-2 row-start-2 min-w-0 transition-opacity sm:col-span-1 sm:row-start-auto ${on ? "" : "opacity-35"}`}
-                  >
-                    <StemLane peaks={track.peaks} color={c} head={head} onSeek={seekPct} />
-                  </div>
-
-                  <Slider
-                    aria-label={`${name} volume`}
-                    value={vol[k]}
-                    disabled={!on}
-                    valueLabelDisplay="auto"
-                    onChange={(_, v) => setVol((cur) => ({ ...cur, [k]: v as number }))}
-                    style={{ "--slider-fill": c } as CSSProperties}
-                    className="hidden min-w-0 sm:block"
-                  />
-
-                  <div className="flex items-center justify-end gap-0.5">
-                    <Tooltip title={isMuted ? "Unmute" : "Mute"}>
-                      <button
-                        type="button"
-                        disabled={mode !== "stems"}
-                        aria-label={`${isMuted ? "Unmute" : "Mute"} ${name}`}
-                        aria-pressed={isMuted}
-                        onClick={() => setMuted((m) => (m.includes(k) ? m.filter((x) => x !== k) : [...m, k]))}
-                        className={`${btn.iconBase} ${isMuted ? "bg-danger/15 text-danger" : "text-paper/50 hover:bg-white/[.07] hover:text-paper"}`}
-                      >
-                        {isMuted ? <VolumeX size={14} /> : <Volume2 size={14} />}
-                      </button>
-                    </Tooltip>
-                    <Tooltip title={solo === k ? "Unsolo" : "Solo"}>
-                      <button
-                        type="button"
-                        disabled={mode !== "stems"}
-                        aria-label={`Solo ${name}`}
-                        aria-pressed={solo === k}
-                        onClick={() => setSolo((x) => (x === k ? null : k))}
-                        className={`${btn.iconBase} text-[11px] font-semibold ${solo === k ? "bg-paper text-on-accent" : "text-paper/50 hover:bg-white/[.07] hover:text-paper"}`}
-                      >
-                        S
-                      </button>
-                    </Tooltip>
-                    <Tooltip title={`Download ${name}.wav`}>
-                      <a
-                        href={job.stems![k]}
-                        download={`${base} - ${name}.wav`}
-                        aria-label={`Download ${name}`}
-                        className={btn.icon}
-                      >
-                        <Download size={14} />
-                      </a>
-                    </Tooltip>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-
+      </ActionBar>
+      </motion.div>
     </>
   );
 }
@@ -604,171 +630,156 @@ export default function StemsPage() {
   const busy = phase === "uploading" || phase === "running";
   const canStart = !!file && !busy && phase !== "done" && !lengthProblem;
 
-  const settingsLocked = busy || phase === "done";
-
   return (
-    <section className="container-app grid gap-8 py-10 lg:grid-cols-[22rem_1fr] lg:gap-10 xl:grid-cols-[24rem_1fr]">
-      {/* Left: steps */}
-      <motion.aside variants={stagger(0.05)} className="lg:sticky lg:top-24 lg:self-start">
-        <motion.div variants={fadeUp}>
-          <Eyebrow>Stem Separator</Eyebrow>
-          <h1 className="mt-3 text-3xl font-semibold tracking-[-.025em]">Split a song into stems</h1>
-          <p className="mt-3 text-sm leading-6 text-paper/55">
-            Separate vocals, drums, bass, guitar, piano and everything else, then solo, mute and balance them.
-          </p>
+    <>
+      <section className="mx-auto max-w-6xl px-5 pb-44 pt-10 sm:px-8 sm:pt-14">
+        <motion.div variants={stagger(0.08, 0.05)} className="grid gap-10 lg:grid-cols-[1fr_.9fr] lg:items-end lg:gap-16">
+          <div>
+            <motion.div variants={fadeUp}>
+              <Eyebrow>Stem separator</Eyebrow>
+            </motion.div>
+            <motion.h1
+              variants={fadeUp}
+              className="mt-5 text-5xl font-semibold leading-[.95] tracking-[-.06em] sm:text-6xl"
+            >
+              Pull it <Serif spectrum>apart.</Serif>
+            </motion.h1>
+            <motion.p variants={fadeUp} className="mt-5 max-w-md leading-7 text-paper/50">
+              Split any song into vocals, drums, bass, guitar, piano and everything else, then balance, solo and
+              A/B the stems right here.
+            </motion.p>
+          </div>
+
+          <motion.div variants={fadeUp} className="glass space-y-5 rounded-[26px] bg-ink-2/40 p-5 sm:p-6">
+            <Setting icon={<Scissors size={12} />} title="Length">
+              <Segmented id="len" options={LENGTHS} value={clip} onChange={setClip} disabled={busy || phase === "done"} />
+            </Setting>
+            <Setting icon={<Cpu size={12} />} title="Device">
+              <Segmented id="dev" options={DEVICES} value={device} onChange={setDevice} disabled={busy || phase === "done"} />
+            </Setting>
+            <p className="flex items-center justify-between gap-3 border-t border-white/[.06] pt-4 font-mono text-[11px] text-paper/35">
+              <span className="flex items-center gap-1.5">
+                <AudioLines size={12} /> htdemucs_6s · 6 stems
+              </span>
+              <span>≈ {Math.round(estimateSeconds(effectiveSeconds))} s on CPU</span>
+            </p>
+          </motion.div>
         </motion.div>
 
-        <motion.div variants={fadeUp} className="surface mt-7 rounded-2xl">
-          <div className="border-b border-white/[.07] p-4">
-            <p className="mb-3 flex items-center gap-2 text-sm font-medium">
-              <StepDot n={1} done={!!file} /> Song
-            </p>
-            <AnimatePresence mode="wait" initial={false}>
-              {file ? (
-                <motion.div key="file" {...fade} className="flex items-center gap-3 rounded-lg bg-ink p-3">
-                  <span className="grid size-9 shrink-0 place-items-center rounded-md bg-white/[.06] text-paper/70">
-                    <FileAudio size={16} />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium text-paper/90">{file.name}</p>
-                    <p className="mt-0.5 flex items-center gap-1.5 text-xs text-paper/45">
-                      <span className="uppercase">{file.name.split(".").pop()}</span>
-                      <span>·</span>
-                      <span>{formatBytes(file.size)}</span>
-                      {fileSeconds > 0 && (
-                        <>
-                          <span>·</span>
-                          <span>{formatTime(fileSeconds)}</span>
-                        </>
-                      )}
-                    </p>
-                  </div>
-                  {!busy && (
-                    <Tooltip title="Remove">
-                      <button type="button" onClick={clear} aria-label="Remove file" className={btn.icon}>
-                        <X size={15} />
-                      </button>
-                    </Tooltip>
-                  )}
-                </motion.div>
-              ) : (
-                <motion.div key="drop" {...fade}>
-                  <Dropzone onFile={selectFile} error={!!error} />
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
-
-          <div className="space-y-3 border-b border-white/[.07] p-4">
-            <p className="flex items-center gap-2 text-sm font-medium">
-              <StepDot n={2} done={!!file} /> Settings
-            </p>
-            <Setting icon={<Scissors size={14} />} title="Length">
-              <Segmented options={LENGTHS} value={clip} onChange={setClip} disabled={settingsLocked} />
-            </Setting>
-            <Setting icon={<Cpu size={14} />} title="Device">
-              <Segmented options={DEVICES} value={device} onChange={setDevice} disabled={settingsLocked} />
-            </Setting>
-          </div>
-
-          <div className="p-4">
-            {busy ? (
-              <button type="button" onClick={cancel} className={`${btn.secondary} w-full`}>
-                <X size={16} /> Cancel
-              </button>
-            ) : phase === "done" ? (
-              <button type="button" onClick={clear} className={`${btn.secondary} w-full`}>
-                <Trash2 size={15} /> Separate another song
-              </button>
+        <motion.div variants={fadeUp} className="mt-12">
+          <AnimatePresence mode="wait" initial={false}>
+            {phase === "done" && job?.stems ? (
+              <motion.div key="mixer" initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.4, ease: easeOutExpo }}>
+                <Mixer key={job.id} job={job} file={file} onDiscard={clear} />
+              </motion.div>
+            ) : busy ? (
+              <motion.div key="progress" initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.98 }} transition={spring}>
+                <Progress job={job} startedAt={startedAt} audioSeconds={effectiveSeconds} uploading={phase === "uploading"} />
+              </motion.div>
+            ) : file ? (
+              <motion.div
+                key="file"
+                initial={{ opacity: 0, scale: 0.97, y: 12 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.97 }}
+                transition={spring}
+                className="glass flex items-center gap-4 rounded-[28px] bg-ink-2/50 p-4 sm:p-5"
+              >
+                <span className="grid size-12 shrink-0 place-items-center rounded-2xl bg-white/[.05] text-paper/70">
+                  <FileAudio size={20} />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-medium text-paper/90">{file.name}</p>
+                  <p className="mt-1 flex items-center gap-2 font-mono text-[11px] text-paper/35">
+                    <span className="uppercase">{file.name.split(".").pop()}</span>
+                    <span>·</span>
+                    <span>{formatBytes(file.size)}</span>
+                    {fileSeconds > 0 && (
+                      <>
+                        <span>·</span>
+                        <span>{formatTime(fileSeconds)}</span>
+                      </>
+                    )}
+                  </p>
+                </div>
+                <Tooltip title="Remove">
+                  <motion.button
+                    whileHover={{ rotate: 90, scale: 1.1 }}
+                    whileTap={{ scale: 0.85 }}
+                    transition={spring}
+                    type="button"
+                    onClick={clear}
+                    aria-label="Remove file"
+                    className="grid size-10 place-items-center rounded-full text-paper/45 transition-colors hover:bg-white/[.06] hover:text-paper"
+                  >
+                    <X size={16} />
+                  </motion.button>
+                </Tooltip>
+              </motion.div>
             ) : (
-              <button type="button" disabled={!canStart} onClick={separate} className={`${btn.primary} w-full`}>
+              <motion.div key="drop" initial={{ opacity: 0, scale: 0.97 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.97 }} transition={spring}>
+                <Dropzone onFile={selectFile} error={!!error} />
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          <AnimatePresence>
+            {(error || lengthProblem) && (
+              <motion.div
+                role="alert"
+                initial={{ opacity: 0, height: 0, marginTop: 0 }}
+                animate={{ opacity: 1, height: "auto", marginTop: 14 }}
+                exit={{ opacity: 0, height: 0, marginTop: 0 }}
+                transition={spring}
+                className="overflow-hidden"
+              >
+                <p className="flex items-start gap-2 text-sm text-danger">
+                  <CircleAlert size={15} className="mt-0.5 shrink-0" />
+                  <span>
+                    {error ? (
+                      <>
+                        <span className="font-mono text-xs opacity-70">{error.type}</span> {error.message}
+                      </>
+                    ) : (
+                      lengthProblem
+                    )}
+                  </span>
+                </p>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </motion.div>
+      </section>
+
+      {phase !== "done" && (
+        <ActionBar>
+          <div className="flex items-center gap-4 p-2.5 pl-4">
+            <p className="hidden min-w-0 flex-1 truncate text-sm text-paper/50 sm:block">
+              {busy
+                ? "Demucs is working. You can keep this tab in the background."
+                : file
+                  ? `${clip ? `First ${Math.round(effectiveSeconds)} s` : "Full song"} · ${device === "auto" ? "auto device" : "CPU"}`
+                  : "Choose a song to separate"}
+            </p>
+            {busy ? (
+              <motion.button {...press} type="button" onClick={cancel} className={`${btn.secondary} w-full sm:w-auto`}>
+                <X size={16} /> Cancel
+              </motion.button>
+            ) : (
+              <motion.button
+                {...(canStart ? press : {})}
+                type="button"
+                disabled={!canStart}
+                onClick={separate}
+                className={`${btn.primary} w-full sm:w-auto sm:px-7 ${canStart ? "before:opacity-60" : ""}`}
+              >
                 {phase === "error" ? <RotateCcw size={16} /> : <Split size={16} />}
                 {phase === "error" ? "Try again" : "Separate stems"}
-              </button>
+              </motion.button>
             )}
-            <p className="mt-3 text-center text-xs text-paper/40">
-              {clip && file ? `First ${Math.round(effectiveSeconds)} s` : file ? "Full song" : "Demucs htdemucs_6s"} · about{" "}
-              {Math.round(estimateSeconds(effectiveSeconds))} s
-            </p>
           </div>
-        </motion.div>
-
-        <AnimatePresence>
-          {(error || lengthProblem) && (
-            <motion.p
-              role="alert"
-              initial={{ opacity: 0, height: 0, marginTop: 0 }}
-              animate={{ opacity: 1, height: "auto", marginTop: 12 }}
-              exit={{ opacity: 0, height: 0, marginTop: 0 }}
-              transition={{ duration: 0.15 }}
-              className="flex items-start gap-2 overflow-hidden text-sm text-danger"
-            >
-              <CircleAlert size={15} className="mt-0.5 shrink-0" />
-              <span>
-                {error ? (
-                  <>
-                    {error.message} <span className="text-xs opacity-60">({error.type})</span>
-                  </>
-                ) : (
-                  lengthProblem
-                )}
-              </span>
-            </motion.p>
-          )}
-        </AnimatePresence>
-
-        <motion.p variants={fadeUp} className="mt-5 flex items-start gap-2 text-xs leading-5 text-paper/40">
-          <Info size={13} className="mt-0.5 shrink-0" />
-          Stems are 16-bit WAVs at the song's sample rate, deleted from the server when you leave this page or after
-          an hour. The piano stem is the model's least reliable.
-        </motion.p>
-      </motion.aside>
-
-      {/* Right: workspace */}
-      <motion.div variants={fadeUp} className="min-w-0">
-        <AnimatePresence mode="wait" initial={false}>
-          {phase === "done" && job?.stems ? (
-            <motion.div key="mixer" {...fade}>
-              <Mixer key={job.id} job={job} file={file} onDiscard={clear} />
-            </motion.div>
-          ) : (
-            <motion.div key="empty" {...fade} className="surface overflow-hidden rounded-2xl">
-              <div className="flex items-center gap-3 border-b border-white/[.07] bg-ink-3/50 px-4 py-3">
-                {busy ? (
-                  <Progress job={job} startedAt={startedAt} audioSeconds={effectiveSeconds} uploading={phase === "uploading"} />
-                ) : (
-                  <>
-                    <span className="grid size-9 place-items-center rounded-full bg-white/[.06] text-paper/40">
-                      <Split size={15} />
-                    </span>
-                    <div>
-                      <p className="text-sm font-medium text-paper/80">
-                        {file ? "Ready to separate" : "Your stems will appear here"}
-                      </p>
-                      <p className="text-xs text-paper/45">
-                        {file
-                          ? "Press Separate stems to split the song into six tracks."
-                          : "Add a song on the left to get started."}
-                      </p>
-                    </div>
-                  </>
-                )}
-              </div>
-              <EmptyLanes working={busy} />
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </motion.div>
-    </section>
-  );
-}
-
-function StepDot({ n, done }: { n: number; done: boolean }) {
-  return (
-    <span
-      className={`grid size-5 place-items-center rounded-full text-[11px] ${done ? "bg-paper text-on-accent" : "border border-white/20 text-paper/55"}`}
-    >
-      {done ? <Check size={11} strokeWidth={3} /> : n}
-    </span>
+        </ActionBar>
+      )}
+    </>
   );
 }
