@@ -11,6 +11,11 @@ export type LoopPick = {
   reason: string;
   reasons: string[];
   loop_stems: string[];
+  /** Metronome click times within the loop, in seconds from its start (one per beat). */
+  beats: number[];
+  /** Suggested level per stem for this genre (0 = muted, 1 = full), and why. */
+  mix?: Record<string, number>;
+  mix_notes?: string[];
 };
 
 export type LoopResult = {

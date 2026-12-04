@@ -9,6 +9,7 @@ import {
   Check,
   CircleAlert,
   Download,
+  Metronome,
   Minus,
   Plus,
   Repeat,
@@ -202,13 +203,42 @@ export default function ResultPage() {
     setEnd(track.aiEnd);
     setGenre(GENRE_LABEL[result!.genre] ?? genre);
     pos.set(track.aiStart);
+    // Start from the suggested mix for this genre (e.g. vocals muted for Hip-Hop).
+    const mix = result!.best.mix;
+    if (mix) {
+      setSolo(null);
+      setMuted(stems.filter((s) => (mix[stemKey(s)] ?? 1) === 0));
+      // Muted stems keep a sensible level for when they're unmuted.
+      setVol(Object.fromEntries(stems.map((s) => [s, Math.round(100 * ((mix[stemKey(s)] ?? 1) || 0.8))])));
+    }
   }
 
   const isPlaying = live ? player.isPlaying : playing;
+  // Beat of the bar for the metronome dots (-1 when stopped). The ref avoids a
+  // re-render every frame: state only changes on a new beat.
+  const [beatInBar, setBeatInBar] = useState(-1);
+  const [metronome, setMetronomeOn] = useState(false);
+  const [metronomeVolume, setMetronomeVolume] = useState(60);
+  const lastBeat = useRef(-1);
+  const showBeat = (b: number) => {
+    if (b === lastBeat.current) return;
+    lastBeat.current = b;
+    setBeatInBar(b);
+  };
   useAnimationFrame((_, delta) => {
     if (live) {
       // Real playback: follow the audio clock.
-      if (player.duration) pos.set((player.position() / player.duration) * 100);
+      if (!player.duration) return;
+      const songPos = player.position();
+      pos.set((songPos / player.duration) * 100);
+      // Which beat of the bar we're on, from the loop start (a downbeat).
+      if (result && player.isPlaying) {
+        const a = (start / 100) * result.duration;
+        const len = ((end - start) / 100) * result.duration;
+        const beats = Math.max(1, Math.round(len / (60 / result.bpm)));
+        const b = Math.floor(((songPos - a) / len) * beats + 1e-6) % 4;
+        showBeat(b);
+      } else showBeat(-1);
       return;
     }
     // Demo: simulated playback, in real time, looping inside the selected region.
@@ -245,6 +275,8 @@ export default function ResultPage() {
       if (e.code === "Space" && !el.closest("input,button,[role=slider]")) {
         e.preventDefault();
         toggleRef.current();
+      } else if (e.code === "KeyM" && !e.metaKey && !e.ctrlKey && !el.closest("input,textarea")) {
+        setMetronomeOn((on) => !on);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -266,6 +298,22 @@ export default function ResultPage() {
   useEffect(() => {
     if (live && playerReady) setGains(JSON.parse(gainsKey));
   }, [live, playerReady, gainsKey, setGains]);
+
+  // Metronome: clicks on the detected tempo, locked to the loop's downbeat.
+  const applyMetronome = player.setMetronome;
+  useEffect(() => {
+    if (!live || !playerReady || !result) return;
+    // The analysis' exact click times only apply to the loop it picked; after
+    // dragging the loop points, fall back to an even grid at the song's tempo.
+    applyMetronome({
+      on: metronome,
+      volume: metronomeVolume / 100,
+      bpm: result.bpm,
+      anchor: result.best.start,
+      clicks: modified ? null : result.best.beats ?? null,
+    });
+  }, [live, playerReady, result, metronome, metronomeVolume, modified, applyMetronome]);
+  const toggleMetronome = () => setMetronomeOn((on) => !on);
 
   const rescore = (g: string) => {
     if (!live) return setGenre(g);
@@ -422,12 +470,61 @@ export default function ResultPage() {
             variants={{ hidden: { opacity: 0, scale: 0.6 }, show: { opacity: 1, scale: 1, transition: bouncy } }}
             className="flex items-center gap-4"
           >
+            {live && (
+              <div className="flex items-center gap-3">
+                <span aria-hidden className="hidden items-center gap-1.5 sm:flex">
+                  {[0, 1, 2, 3].map((b) => (
+                    <motion.span
+                      key={b}
+                      animate={{
+                        scale: beatInBar === b ? 1.35 : 1,
+                        backgroundColor:
+                          beatInBar === b ? (b === 0 ? "#e6a8ff" : "#9fb4ff") : "rgba(244,241,234,.15)",
+                      }}
+                      transition={{ duration: 0.08 }}
+                      className={`rounded-full ${b === 0 ? "size-2.5" : "size-2"}`}
+                    />
+                  ))}
+                </span>
+                <Tooltip title={metronome ? "Metronome on (M)" : "Metronome off (M)"}>
+                  <motion.button
+                    type="button"
+                    whileHover={{ scale: 1.08 }}
+                    whileTap={{ scale: 0.9 }}
+                    onClick={toggleMetronome}
+                    disabled={!player.ready}
+                    aria-label="Metronome"
+                    aria-pressed={metronome}
+                    className={`grid size-11 place-items-center rounded-full border transition-colors disabled:opacity-40 ${metronome ? "border-transparent bg-paper text-on-accent" : "border-white/10 bg-white/[.04] text-paper/60 hover:text-paper"}`}
+                  >
+                    <Metronome size={18} />
+                  </motion.button>
+                </Tooltip>
+                <AnimatePresence initial={false}>
+                  {metronome && (
+                    <motion.div
+                      initial={{ opacity: 0, width: 0 }}
+                      animate={{ opacity: 1, width: 88 }}
+                      exit={{ opacity: 0, width: 0 }}
+                      className="overflow-hidden px-1"
+                    >
+                      <Slider
+                        aria-label="Metronome volume"
+                        value={metronomeVolume}
+                        onChange={(_, v) => setMetronomeVolume(v as number)}
+                        style={{ "--slider-fill": "#9fb4ff", "--slider-glow": "rgba(159,180,255,.5)" } as CSSProperties}
+                      />
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+            )}
             <span className="text-right">
               <span className="block text-sm font-medium">
                 {live && !player.ready ? `Loading audio ${player.loaded}/${player.total}` : isPlaying ? "Playing loop" : "Play loop"}
               </span>
               <span className="mt-0.5 hidden font-mono text-[10px] uppercase tracking-[.18em] text-paper/30 sm:block">
-                Space to toggle
+                {live ? "Space to play · M metronome" : "Space to toggle"}
               </span>
             </span>
             <PlayButton
@@ -667,11 +764,19 @@ export default function ResultPage() {
                     }}
                     className="rounded-full px-2.5 py-1 text-xs text-paper/45 transition-colors hover:bg-white/[.06] hover:text-paper"
                   >
-                    Reset
+                    {result?.best.mix ? "Full mix" : "Reset"}
                   </motion.button>
                 )}
               </AnimatePresence>
             </div>
+            {result?.best.mix_notes?.length ? (
+              <div className="mt-4 rounded-2xl bg-white/[.03] px-4 py-3 text-xs leading-5 text-paper/55">
+                <p className="font-medium text-paper/75">Auto-mixed for {genre}</p>
+                {result.best.mix_notes.map((n) => (
+                  <p key={n}>{n}</p>
+                ))}
+              </div>
+            ) : null}
             <motion.div initial="hidden" animate="show" variants={stagger(0.06, 0.5)} className="mt-6 space-y-1">
               {stems.map((s) => {
                 const on = audible(s);

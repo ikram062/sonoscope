@@ -75,6 +75,35 @@ def test_tempo_key_and_loop_grid(song):
         assert set(c["loop_stems"]) <= {"VOCALS", "DRUMS", "BASS", "GUITAR", "PIANO", "OTHER"}
 
 
+@pytest.mark.parametrize("bpm", [75, 92, 124])
+def test_metronome_clicks_land_on_the_beats(tmp_path, bpm):
+    """Every click is on a real beat (±5 ms), and the loop runs downbeat to downbeat."""
+    truth = make_song(tmp_path, bpm=bpm, bars=16, offset=0.31)
+    beat = 60.0 / bpm
+    true_beats = np.array([truth["offset"] + k * beat for k in range(16 * 4 + 1)])
+    for c in find_loop(truth["mix"], truth["stems"], "HIP_HOP")["candidates"]:
+        clicks = np.array(c["beats"])
+        assert len(clicks) == 4 * c["bars"]
+        assert clicks[0] == 0 and np.all(np.diff(clicks) > 0) and clicks[-1] < c["end"] - c["start"]
+        for t in c["start"] + clicks:
+            assert np.min(np.abs(true_beats - t)) <= 0.005, f"click at {t:.3f}s is off the beat"
+        assert nearest_downbeat_error(c["start"], truth) <= 0.005
+        assert nearest_downbeat_error(c["end"], truth) <= 0.005
+
+
+def test_suggested_mix(song):
+    hiphop = find_loop(song["mix"], song["stems"], "HIP_HOP")["best"]
+    assert set(hiphop["mix"]) == set(STEMS)
+    assert all(0 <= v <= 1 for v in hiphop["mix"].values())
+    assert hiphop["mix"]["vocals"] == 0 and hiphop["mix"]["drums"] == 1
+    assert hiphop["mix_notes"] and "Vocals muted" in hiphop["mix_notes"][0]
+    lofi = find_loop(song["mix"], song["stems"], "LOFI")["best"]
+    assert lofi["mix"]["drums"] == 0
+    # The synthetic song has no vocals or piano at all: never turn silence up.
+    pop = find_loop(song["mix"], song["stems"], "POP")["best"]
+    assert pop["mix"]["vocals"] == 0 and pop["mix"]["piano"] == 0
+
+
 def test_candidates_are_distinct_sections(song):
     r = find_loop(song["mix"], song["stems"], "OTHER", top_k=3)
     spans = [(c["start"], c["end"]) for c in r["candidates"]]

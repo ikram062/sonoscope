@@ -15,6 +15,61 @@ const PEAK_COUNT = 160;
 
 export type LoopRegion = { start: number; end: number };
 
+/**
+ * Metronome settings. `anchor` is a downbeat (seconds); without a loop, beats
+ * count from it. `clicks` are exact click times within the loop (seconds from
+ * its start, one per beat, from the analysis); without them, clicks fall on an
+ * even grid at `bpm`.
+ */
+export type MetronomeSettings = {
+  on: boolean;
+  bpm: number;
+  anchor: number;
+  volume: number;
+  clicks: number[] | null;
+};
+
+let noiseBuffer: AudioBuffer | null = null;
+
+/**
+ * A soft woodblock-style tick: a short sine "tok" with a quick pitch drop,
+ * plus a 4 ms band-passed noise transient so it cuts through a busy mix.
+ * Beat 1 of the bar is higher and a little louder.
+ */
+function click(ac: AudioContext, out: AudioNode, when: number, accent: boolean) {
+  const tone = ac.createOscillator();
+  const toneEnv = ac.createGain();
+  tone.type = "sine";
+  const f = accent ? 1600 : 1050;
+  tone.frequency.setValueAtTime(f * 1.25, when);
+  tone.frequency.exponentialRampToValueAtTime(f, when + 0.012);
+  const peak = accent ? 0.42 : 0.26;
+  toneEnv.gain.setValueAtTime(0, when);
+  toneEnv.gain.linearRampToValueAtTime(peak, when + 0.0015);
+  toneEnv.gain.exponentialRampToValueAtTime(0.0001, when + 0.06);
+  tone.connect(toneEnv).connect(out);
+  tone.start(when);
+  tone.stop(when + 0.07);
+
+  if (!noiseBuffer || noiseBuffer.sampleRate !== ac.sampleRate) {
+    noiseBuffer = ac.createBuffer(1, Math.round(ac.sampleRate * 0.01), ac.sampleRate);
+    const d = noiseBuffer.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  }
+  const noise = ac.createBufferSource();
+  noise.buffer = noiseBuffer;
+  const band = ac.createBiquadFilter();
+  band.type = "bandpass";
+  band.frequency.value = accent ? 4200 : 3200;
+  band.Q.value = 1.2;
+  const noiseEnv = ac.createGain();
+  noiseEnv.gain.setValueAtTime(peak * 0.5, when);
+  noiseEnv.gain.exponentialRampToValueAtTime(0.0001, when + 0.004);
+  noise.connect(band).connect(noiseEnv).connect(out);
+  noise.start(when);
+  noise.stop(when + 0.01);
+}
+
 /** 16-bit PCM WAV from planar float channels. */
 function encodeWav(channels: Float32Array[], sampleRate: number): Blob {
   const frames = channels[0]?.length ?? 0;
@@ -69,6 +124,10 @@ export function useStemPlayer(sources: PlayerSource[] | null) {
   const playCtx0 = useRef(0); // ctx time when it started
   const offset = useRef(0); // paused position, in seconds
   const loop = useRef<LoopRegion | null>(null);
+  const metro = useRef<MetronomeSettings>({ on: false, bpm: 0, anchor: 0, volume: 0.6, clicks: null });
+  const metroGain = useRef<GainNode | null>(null);
+  // Where click k of the current playback falls; see clickTime().
+  const metroGrid = useRef({ beat: 0, beatsPerLoop: 0, offset: 0, next: 0, clicks: null as number[] | null, loopLen: 0 });
 
   const [loaded, setLoaded] = useState(0);
   const [ready, setReady] = useState(false);
@@ -85,6 +144,10 @@ export function useStemPlayer(sources: PlayerSource[] | null) {
     let cancelled = false;
     const ac = new AudioContext();
     ctx.current = ac;
+    const mg = ac.createGain();
+    mg.gain.value = metro.current.volume;
+    mg.connect(ac.destination);
+    metroGain.current = mg;
 
     Promise.all(
       sources.map(async (s) => {
@@ -137,6 +200,70 @@ export function useStemPlayer(sources: PlayerSource[] | null) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sig]);
 
+  /** Context time of click k of the current playback. */
+  const clickTime = useCallback((k: number) => {
+    const g = metroGrid.current;
+    if (g.clicks && g.loopLen > 0) {
+      // Exact clicks from the analysis, repeated every lap of the loop.
+      const n = g.clicks.length;
+      const lap = Math.floor(k / n);
+      return playCtx0.current + lap * g.loopLen + g.clicks[k - lap * n] - g.offset;
+    }
+    return playCtx0.current + k * g.beat - g.offset;
+  }, []);
+
+  /** Recompute where the clicks fall for the current playback (call after any restart). */
+  const resetGrid = useCallback(() => {
+    const ac = ctx.current;
+    const m = metro.current;
+    if (!ac || m.bpm <= 0) return;
+    const l = loop.current && loop.current.end > loop.current.start ? loop.current : null;
+    let beat = 60 / m.bpm;
+    let beatsPerLoop = 0;
+    let origin = m.anchor;
+    let clicks: number[] | null = null;
+    let loopLen = 0;
+    if (l) {
+      loopLen = l.end - l.start;
+      // Fit a whole number of beats into the loop so the clicks never drift as it wraps.
+      beatsPerLoop = Math.max(1, Math.round(loopLen / beat));
+      beat = loopLen / beatsPerLoop;
+      origin = l.start; // loops start on a downbeat
+      const valid = m.clicks?.filter((t) => t >= 0 && t < loopLen) ?? [];
+      if (valid.length && valid.length === m.clicks?.length) {
+        clicks = valid;
+        beatsPerLoop = valid.length;
+      }
+    }
+    const offset = playFrom.current - origin; // song distance from the grid origin at playCtx0
+    const now = Math.max(ac.currentTime, playCtx0.current);
+    metroGrid.current = { beat, beatsPerLoop, offset, next: 0, clicks, loopLen };
+    // First click at or after now.
+    let next = clicks
+      ? clicks.length * Math.floor((now - playCtx0.current + offset) / loopLen)
+      : Math.ceil((now - playCtx0.current + offset) / beat - 1e-6);
+    while (clickTime(next) < now - 1e-6) next += 1;
+    metroGrid.current.next = next;
+  }, [clickTime]);
+
+  /** Queue the clicks due in the next ~120 ms on the audio clock. */
+  const scheduleClicks = useCallback(() => {
+    const ac = ctx.current;
+    const out = metroGain.current;
+    const g = metroGrid.current;
+    if (!ac || !out || !metro.current.on || g.beat <= 0 || playing.current.length === 0) return;
+    const horizon = ac.currentTime + 0.12;
+    for (;;) {
+      const when = clickTime(g.next);
+      if (when > horizon) break;
+      if (when >= ac.currentTime - 0.005) {
+        const k = g.beatsPerLoop ? ((g.next % g.beatsPerLoop) + g.beatsPerLoop) % g.beatsPerLoop : g.next;
+        click(ac, out, Math.max(when, ac.currentTime), ((k % 4) + 4) % 4 === 0);
+      }
+      g.next += 1;
+    }
+  }, [clickTime]);
+
   const stopSources = () => {
     playing.current.forEach((n) => {
       n.onended = null;
@@ -183,6 +310,10 @@ export function useStemPlayer(sources: PlayerSource[] | null) {
         }
         return node;
       });
+      resetGrid();
+      // Queue beat 1 now: the timer below only starts after React re-renders,
+      // by which time the first click would already be in the past.
+      scheduleClicks();
       // All sources end together; listen on one.
       const first = playing.current[0];
       if (first)
@@ -193,8 +324,25 @@ export function useStemPlayer(sources: PlayerSource[] | null) {
         };
       setIsPlaying(true);
     },
-    [duration],
+    [duration, resetGrid, scheduleClicks],
   );
+
+  // Click scheduler: every 25 ms, queue the clicks due in the next ~120 ms on
+  // the audio clock, so they stay sample-tight with the stems.
+  useEffect(() => {
+    if (!isPlaying) return;
+    const timer = setInterval(scheduleClicks, 25);
+    return () => clearInterval(timer);
+  }, [isPlaying, scheduleClicks]);
+
+  /** Turn the metronome on/off or change its tempo, downbeat or volume. */
+  const setMetronome = useCallback((settings: Partial<MetronomeSettings>) => {
+    metro.current = { ...metro.current, ...settings };
+    const ac = ctx.current;
+    if (ac && metroGain.current) metroGain.current.gain.setTargetAtTime(metro.current.volume, ac.currentTime, 0.02);
+    resetGrid();
+    scheduleClicks();
+  }, [resetGrid, scheduleClicks]);
 
   const pause = useCallback(() => {
     offset.current = position();
@@ -272,5 +420,6 @@ export function useStemPlayer(sources: PlayerSource[] | null) {
     setGains,
     setLoop,
     exportWav,
+    setMetronome,
   };
 }

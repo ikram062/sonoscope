@@ -90,6 +90,46 @@ PHRASE = {
     "tight": "a tight, grid-locked rhythm",
 }
 
+# Suggested stem levels (0-1) for the sampled loop, per genre: what a producer
+# in that genre usually keeps. Stems that are nearly silent in the loop are
+# muted on top of this, so separation bleed doesn't come along.
+MIX_PROFILE: dict[str, dict[str, float]] = {
+    "HIP_HOP": {"vocals": 0.0, "drums": 1.0, "bass": 1.0, "guitar": 0.9, "piano": 0.7, "other": 0.9},
+    "RNB": {"vocals": 0.0, "drums": 0.6, "bass": 0.9, "guitar": 1.0, "piano": 0.9, "other": 1.0},
+    "LOFI": {"vocals": 0.0, "drums": 0.0, "bass": 0.8, "guitar": 1.0, "piano": 1.0, "other": 1.0},
+    "POP": {"vocals": 1.0, "drums": 0.9, "bass": 0.9, "guitar": 0.9, "piano": 0.8, "other": 0.9},
+    "ELECTRONIC": {"vocals": 0.0, "drums": 1.0, "bass": 1.0, "guitar": 0.8, "piano": 0.7, "other": 1.0},
+    "ROCK": {"vocals": 0.0, "drums": 1.0, "bass": 1.0, "guitar": 1.0, "piano": 0.6, "other": 0.8},
+    "JAZZ": {"vocals": 0.0, "drums": 0.7, "bass": 1.0, "guitar": 0.9, "piano": 1.0, "other": 0.9},
+    "OTHER": {"vocals": 1.0, "drums": 1.0, "bass": 1.0, "guitar": 1.0, "piano": 0.8, "other": 1.0},
+}
+MIX_REASON = {
+    "HIP_HOP": "Vocals muted so the drums and bass are ready to rap over",
+    "RNB": "Vocals muted and drums pulled back to leave room for a singer",
+    "LOFI": "Vocals and drums muted: keep the warm keys, add your own drums",
+    "ELECTRONIC": "Vocals muted for a clean instrumental loop",
+    "ROCK": "Vocals muted to keep the guitar-and-drums groove",
+    "JAZZ": "Vocals muted, keys and bass up front",
+    "POP": "Full mix kept: the vocal hook is the point",
+    "OTHER": "Full mix kept",
+}
+SILENT_PRESENCE = 0.08  # stems below this presence in the loop are muted (it's mostly bleed)
+
+
+def _suggest_mix(genre: str, presence: dict[str, float]) -> tuple[dict[str, float], list[str]]:
+    """Per-stem levels for the loop, and short notes explaining them."""
+    mix = dict(MIX_PROFILE[genre])
+    notes = [MIX_REASON[genre]]
+    quiet = [s for s in STEM_NAMES if presence[s] < SILENT_PRESENCE and mix[s] > 0]
+    for s in quiet:
+        mix[s] = 0.0
+    if quiet:
+        notes.append("Muted because they're nearly silent here: " + ", ".join(quiet))
+    if 0 < mix["piano"] < 1:
+        notes.append("Piano kept lower: it's the least reliable stem")
+    return {s: round(mix[s], 2) for s in STEM_NAMES}, notes
+
+
 PITCHES = ("C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B")
 # Albrecht & Shanahan (2013) key profiles, fit to pop/rock corpora. They weigh the
 # third far more than Krumhansl-Kessler, which mislabels minor songs whose third
@@ -237,12 +277,77 @@ def _attack_time(y: np.ndarray, t: float, search: float = 0.06) -> float:
     if len(seg) < 4 * win:
         return t
     env = np.sqrt(np.convolve(seg.astype(np.float64) ** 2, np.ones(win) / win, mode="same"))
-    rise = env[win:] - env[:-win]  # energy gained over 2 ms
-    i = int(np.argmax(rise))
-    if rise[i] < 0.3 * (env.max() + 1e-9):
+    # Leading edge of the window's biggest event: from its peak, walk back to
+    # where the energy first rose 30% of the way up from the quiet before it.
+    # (Taking the sharpest rise instead is fooled by the flicker inside noisy
+    # hits such as snares, landing 10+ ms into the hit.)
+    p = int(np.argmax(env))
+    base = float(env[: p + 1].min())
+    if env[p] < 1e-6 or env[p] < 2.0 * base:
         return t  # no clear transient: keep the beat grid time
-    # The envelope window is centred, so the rise peaks ~1 ms into the attack.
-    return (lo + i) / SR
+    threshold = base + 0.3 * (env[p] - base)
+    # Walk back past brief dips inside the hit; stop only at a quiet gap of >= 3 ms.
+    gap = max(1, int(0.003 * SR))
+    i, quiet = p, 0
+    while i > 0:
+        quiet = quiet + 1 if env[i - 1] < threshold else 0
+        if quiet >= gap:
+            return (lo + i - 1 + gap) / SR
+        i -= 1
+    return (lo + max(0, i)) / SR
+
+
+SNAP_TOLERANCE = 0.025  # a click moves onto a real kick/snare hit only this close to the grid
+
+
+def _snap_beats(t0: float, p: float, count: int, hits: np.ndarray) -> list[float]:
+    """Beat times on the fitted grid, each moved onto the real kick/snare hit
+    within SNAP_TOLERANCE of it, so the metronome follows the song's groove."""
+    out = []
+    for i in range(count):
+        g = t0 + i * p
+        j = int(np.searchsorted(hits, g))
+        near = hits[max(0, j - 1):j + 1]
+        h = float(near[np.argmin(np.abs(near - g))]) if len(near) else g
+        out.append(h if abs(h - g) <= SNAP_TOLERANCE else g)
+    return out
+
+
+def _fit_grid(tracked: np.ndarray, hits: np.ndarray, period: float) -> tuple[float, float] | None:
+    """Fit beat_time = t0 + i * p through the drum hits nearest each tracked beat.
+
+    `tracked` are the beat-tracker's times for i = 0, 1, 2, ...; `hits` are
+    kick/snare attack times. A straight line through all of them gives a loop
+    that is exactly a whole number of beats and sits on the music from start to
+    end, instead of trusting the two transients at its edges (one hi-hat in the
+    wrong place there makes the loop a few tens of ms short and the seam stutter).
+    Returns (t0, p), or None when too few beats have a clear hit.
+    """
+    tol = min(0.07, 0.3 * period)
+    need = max(4, int(0.5 * len(tracked)))
+    idx, ts = [], []
+    for i, tb in enumerate(tracked):
+        j = int(np.searchsorted(hits, tb))
+        near = hits[max(0, j - 1):j + 1]
+        if len(near):
+            h = float(near[np.argmin(np.abs(near - tb))])
+            if abs(h - tb) <= tol:
+                idx.append(i)
+                ts.append(h)
+    if len(idx) < need:
+        return None
+    x, y = np.array(idx, dtype=float), np.array(ts)
+    for _ in range(4):  # drop syncopated/flammed hits, refit
+        p, t0 = np.polyfit(x, y, 1)
+        keep = np.abs(y - (t0 + p * x)) <= 0.025
+        if keep.all():
+            break
+        if keep.sum() < need:
+            return None
+        x, y = x[keep], y[keep]
+    if abs(p / period - 1) > 0.03:
+        return None
+    return float(t0), float(p)
 
 
 def _regularize(beats: np.ndarray) -> np.ndarray:
@@ -390,8 +495,20 @@ def find_loop(
     # Report the tempo of the bar grid itself, so bars * 4 * 60 / bpm matches loop lengths.
     bpm = float(4 * 60.0 * n_bars / (beat_times[phase + 4 * n_bars] - beat_times[phase]))
 
-    # Downbeat times, refined from frame resolution to the actual transient.
+    # Downbeat times, refined from frame resolution to the actual transient
+    # (the fallback when a loop's beat grid can't be fitted, see below).
     downbeat_times = np.array([_attack_time(beat_src, float(t)) for t in beat_times[phase::4]])
+
+    # Kick/snare attacks, for fitting each loop's beat grid. A zero-phase
+    # low-pass keeps hi-hats (sharp but bright) from being taken for the beat.
+    from scipy.signal import butter, sosfiltfilt
+
+    body = sosfiltfilt(butter(4, 1500, btype="low", fs=SR, output="sos"), beat_src).astype(np.float32)
+    hit_frames = librosa.onset.onset_detect(onset_envelope=body_oenv, sr=SR, hop_length=HOP)
+    if len(hit_frames):
+        hit_frames = hit_frames[body_oenv[hit_frames] >= np.percentile(body_oenv[hit_frames], 30)]
+    hits = np.sort([_attack_time(body, float(t), search=0.03) for t in librosa.frames_to_time(hit_frames, sr=SR, hop_length=HOP)])
+    beat_period = 60.0 / bpm
 
     # 5. Key, from everything but the drums.
     harmonic = y["vocals"] * 0.5 + y["bass"] + y["guitar"] + y["piano"] * PIANO_TRUST + y["other"]
@@ -496,10 +613,27 @@ def find_loop(
                 "calm": 1.0 - energy,
                 "tight": tight,
             }
+            # Exact loop bounds: the fitted beat grid if there is one, else the downbeats.
+            # The loop starts on beat 1's real hit (so its transient is never cut) and
+            # is exactly a whole number of fitted beats long. Clicks follow the hits.
+            n_beats = 4 * length
+            fit = _fit_grid(beat_times[phase + 4 * b: phase + 4 * (b + length) + 1], hits, beat_period)
+            if fit:
+                # n_beats + 1: the extra one is the next bar's downbeat, where the loop
+                # ends. Ending on its real kick (kick to kick) keeps the seam clean
+                # even when the kicks aren't perfectly evenly spaced.
+                snapped = _snap_beats(fit[0], fit[1], n_beats + 1, hits)
+                clicks = snapped[:n_beats]
+                loop_start, loop_end = snapped[0], snapped[n_beats]
+            else:
+                loop_start, loop_end = float(downbeat_times[b]), float(downbeat_times[b + length])
+                step = (loop_end - loop_start) / n_beats
+                clicks = [loop_start + i * step for i in range(n_beats)]
             candidates.append({
                 "bar": b, "bars": length, "f0": f0, "f1": f1,
-                "start": float(downbeat_times[b]),
-                "end": float(downbeat_times[b + length]),
+                "start": loop_start,
+                "end": loop_end,
+                "beats": [t - loop_start for t in clicks],
                 "repeats": repeats, "share": share, "presence": presence, "features": features,
             })
         deadline.check("scoring")
@@ -559,6 +693,7 @@ def _describe(c: dict, genre: str) -> dict:
     if f["steadiness"] > 0.8 and len(reasons) < 4:
         reasons.append(f"Energy matches typical {label} arrangements")
 
+    mix, mix_notes = _suggest_mix(genre, c["presence"])
     loop_stems = [s for s in sorted(share, key=share.get, reverse=True)
                   if share[s] >= (0.25 if s == "piano" else 0.12) and c["presence"][s] >= 0.15]
     return {
@@ -570,4 +705,9 @@ def _describe(c: dict, genre: str) -> dict:
         "reason": reason,
         "reasons": reasons[:4],
         "loop_stems": [s.upper() for s in loop_stems] or ["OTHER"],
+        # Metronome click times within the loop (seconds from its start), one per beat.
+        "beats": [round(t, 4) for t in c["beats"]],
+        # Suggested level per stem (0 = muted, 1 = full) and why.
+        "mix": mix,
+        "mix_notes": mix_notes,
     }
