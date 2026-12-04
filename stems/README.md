@@ -160,7 +160,7 @@ Since the app deletes user audio after the session:
 
 ```bash
 cd stems
-.venv/bin/python -m pytest -s tests                 # synthetic 15 s clip, ~25 s total
+.venv/bin/python -m pytest -s tests                 # stems + loop detection, ~50 s total
 SONOSCOPE_TEST_AUDIO=~/Music/song.mp3 .venv/bin/python -m pytest -s tests   # first 15 s of a real song
 ```
 
@@ -172,3 +172,166 @@ The tests check:
 - every bad input raises its named exception and leaves `out_dir` empty: missing file, bad extension, corrupt mp3, too short, too long, Demucs failure, timeout, bad device
 
 The synthetic clip (tones + noise) isn't real music. The model drops part of it, and its sum error varies between 6% and 25% from run to run. So with the synthetic clip the sum check only reports; it hard-fails only on real audio.
+
+
+---
+
+# Loop detection (Sonoscope)
+
+The second step of the pipeline: given a song, its six stems and a genre, find the best 4 or 8 bar loop to sample and explain why. Everything is deterministic signal processing (librosa + numpy). There's no model training and no LLM.
+
+- `find_loop.py`: `find_loop(mix_path, stems, genre, top_k=3, timeout=120)`, the analysis on its own
+- `analyze.py`: the whole job (separate → find the loop → cut the loop WAVs), with a CLI for the server
+- `server/src/routes/analyze.routes.ts`: `/api/analyze`, a background job like `/api/stems`
+
+## Usage
+
+```bash
+# One shot: separate, analyse, write result.json + WAVs into ./job
+.venv/bin/python analyze.py song.mp3 --genre HIP_HOP --out ./job [--clip 30] [--device cpu] [--json] [--timeout 600]
+```
+
+```python
+from separate import separate_stems
+from find_loop import find_loop
+
+stems = separate_stems("song.mp3", "./job")
+result = find_loop("song.wav", stems, "Hip-Hop")   # the mix must match the stems' length (decode it first)
+```
+
+Genres: the Prisma `Genre` values `ROCK, HIP_HOP, RNB, LOFI, POP, JAZZ, ELECTRONIC, OTHER`, or the UI labels `Hip-Hop, R&B, Lo-Fi, Pop, Electronic, Other` (case doesn't matter). The UI doesn't offer Rock and Jazz yet; the analysis supports them.
+
+The first run after installing takes about 25 s longer while numba compiles librosa's internals. After that it's cached.
+
+## How it works
+
+1. **Load and check.** The mix and all six stems are read, checked to have the same length (±50 ms) and the stems the same sample rate, then converted to 22,050 Hz mono for analysis.
+2. **Tempo.** An onset-strength envelope is computed from the drums stem (or the mix if the drums stem is nearly empty). Its autocorrelation is scanned from 60 to 180 BPM, and the strongest peak is the pulse. Only that tempo's **half and double** compete with it: they're compared on a kick/snare band (below 1.5 kHz), because people hear tempo from kick and snare, while hi-hats on 8th notes make double tempo look as strong as the real one. A soft genre prior (typical BPM per genre, one octave wide) breaks near-ties. A 3:2 "cousin" tempo can never win.
+3. **Beats.** librosa's beat tracker follows that tempo. Each beat is snapped to the strongest onset within ±46 ms. Beats before the music starts are dropped, and the list is regularised (a missed beat is filled in, a doubled one removed) so every 4th beat stays a downbeat.
+4. **Downbeats.** Assuming 4/4, the bar phase is the one whose beats carry the strongest low-end (kick + bass) accents. If the tracker locked onto the backbeat (snares on 2 and 4, common at half tempo), the grid shifted by half a beat carries clearly stronger kicks and is used instead. Each downbeat is then moved from frame resolution (23 ms) onto the actual transient: the sharpest 2 ms energy rise within ±60 ms. On synthetic tracks downbeats land within 1 ms.
+5. **Key.** Chroma (CQT) of everything except the drums, correlated with the **Albrecht & Shanahan (2013)** major/minor profiles. These are fit to pop/rock and weigh the third much more than the classic Krumhansl–Kessler profiles, which called minor songs major whenever the bass doubled the root. On the synthetic tests, A minor, C major and D minor are all detected correctly with these profiles (Krumhansl–Kessler got both minors wrong).
+6. **Candidates.** Every 4-bar and 8-bar window that starts on a downbeat and ends on one.
+7. **Features** per candidate, each 0–1:
+
+   | Feature | What it measures |
+   |---|---|
+   | `drums`, `bass`, `guitar`, `vocals` | how present the stem is, relative to its own loudest moments in the song |
+   | `piano` | same, × 0.6: the piano stem is the model's least reliable and often leaks |
+   | `harmony` | the two strongest of guitar / piano / other |
+   | `drums_iso` | how much of the window's energy is drums ("isolated drums") |
+   | `low_vocals` | 1 − the vocals' share of the window's energy |
+   | `repetition` | how many other places in the song have the same material (bar-by-bar chroma + rhythm similarity ≥ 0.9), plus how close the best match is |
+   | `seam` | does the loop's end flow back into its start as naturally as the song flows on? (similarity of the bar after the loop to its first bar, of the bar before it to its last bar, and energy continuity across the seam) |
+   | `steadiness` | 1 − variation of bar energy inside the window |
+   | `energy` / `calm` | loudness vs the song's loud parts / its opposite |
+   | `tight` | share of onset energy that lands on the 16th-note grid |
+
+8. **Score** = 100 × Σ(weight × feature) / Σ(weights) for the genre. The top candidates that don't overlap by more than half are returned, best first.
+
+### Genre weights
+
+| Genre | Weights |
+|---|---|
+| HIP_HOP | drums_iso 3, low_vocals 2.5, repetition 2, seam 2, drums 1.5, bass 1, steadiness 1 |
+| RNB | harmony 3, seam 2, bass 1.5, low_vocals 1.5, repetition 1.5, drums 0.5, steadiness 0.5 |
+| LOFI | seam 3, harmony 2.5, low_vocals 1.5, steadiness 1.5, piano 1, repetition 1, calm 1 |
+| POP | repetition 3, vocals 1.5, energy 1.5, seam 1.5, harmony 1, drums 0.5 |
+| ELECTRONIC | tight 2.5, steadiness 2, repetition 2, energy 1.5, seam 1.5, drums 1, low_vocals 1 |
+| ROCK | guitar 3, drums 2, energy 1.5, seam 1.5, repetition 1, low_vocals 1 |
+| JAZZ | bass 2.5, piano 2, harmony 1.5, seam 1.5, low_vocals 1, repetition 0.5, calm 0.5 |
+| OTHER | everything at 1 |
+
+The weights live in `WEIGHTS` in `find_loop.py`. They're a reasonable first guess, not tuned on user data. Adjust them once you can see which loops people keep.
+
+9. **Explanation.** Built from the two features that contributed most to the score (no LLM). Example: *"This section repeats 3 times and has a clean, isolated drum pattern and almost no vocals in the way, a strong Hip-Hop pick."* Plus 2–4 short bullets such as "Starts on a downbeat, no click at the seam".
+
+## Return format (contract for the UI and the database)
+
+`find_loop()` returns, and `analyze.py` writes to `result.json`:
+
+```jsonc
+{
+  "bpm": 92.0,                 // tempo of the bar grid
+  "key": "A minor",            // tonic uses ♯/♭, e.g. "C♯ minor", "B♭ major"; "unknown" if no pitched content
+  "genre": "HIP_HOP",          // Prisma Genre value
+  "duration": 272.4,           // seconds (the clip's length when --clip is used)
+  "best": {
+    "start": 81.3,             // seconds, on a downbeat
+    "end": 123.0,              // seconds, on a downbeat
+    "bars": 4,                 // 4 or 8
+    "score": 94,               // 0–100, how well it fits the genre
+    "repeats": 6,              // times this material occurs in the song (1 = only here)
+    "reason": "This section repeats 6 times and has …, a strong Hip-Hop pick.",
+    "reasons": ["Starts on a downbeat, no click at the seam", "Low vocal bleed"],
+    "loop_stems": ["DRUMS", "BASS"]   // Prisma StemType values that carry the loop, loudest first
+  },
+  "candidates": [ /* up to top_k (3) items like `best`, best first; candidates[0] == best */ ]
+}
+```
+
+`analyze.py` adds `"files"` (absolute paths of the WAVs). The server strips it and returns URLs instead.
+
+Mapping onto Prisma `Sonofile`: `loopStart` = `best.start`, `loopEnd` = `best.end`, `reason` = `best.reason`, `loopStems` = `best.loop_stems`, `genre` = `genre`.
+
+## `analyze.py` output
+
+Into `--out`: `result.json`, `loop.wav` (cut from the mix), `loop_<stem>.wav` for each stem, and the six full `<stem>.wav`. Loops are cut sample-accurately at `start`/`end`, 16-bit, at the song's sample rate. Either everything is written or nothing is: on any error, timeout or SIGTERM, partial output is removed (and separate.py stops Demucs).
+
+With `--json`, one line per stage on stdout:
+
+```jsonc
+{"stage": "separating", "label": "Separating stems"}
+{"stage": "beats",      "label": "Mapping repetition"}
+{"stage": "scoring",    "label": "Scoring loops"}
+{"stage": "matching",   "label": "Matching Hip-Hop"}
+{"stage": "done", "runtime_s": 64.2, "result": { … }}      // or:
+{"stage": "error", "error": {"type": "UnsupportedGenreError", "message": "…"}}
+```
+
+The labels match the four steps on the web app's Processing page.
+
+## API (`/api/analyze`)
+
+| | |
+|---|---|
+| `POST /api/analyze?genre=HIP_HOP&clip=30&device=auto` | Body: the raw audio file. Headers: `Content-Type: application/octet-stream`, `X-Filename: song.mp3`. Returns 202 with the job. 400 for a bad genre/clip/device, 409 if a separation or analysis is already running, 503 if the Python env is missing. |
+| `GET /api/analyze/:id` | `{ id, status: running\|done\|error, stage, stageLabel, fileName, genre, clipSeconds, device, elapsedSeconds, runtimeSeconds, result \| null, files \| null, error \| null }`. Poll until `status !== "running"`. |
+| `GET /api/analyze/:id/:file.wav` | `loop`, `<stem>` or `loop_<stem>`, e.g. `loop.wav`, `drums.wav`, `loop_drums.wav`. |
+| `DELETE /api/analyze/:id` | Stops the job (Demucs included) and deletes its files. |
+
+`files` = `{ loop: url, stems: { vocals: url, … }, loopStems: { vocals: url, … } }`.
+
+The upload must be sent as `application/octet-stream`. `app.ts` installs a global form parser with a 100 KB limit, and a form-encoded upload is rejected before it reaches the route.
+
+Lifecycle, same as `/api/stems`: jobs live in memory; files are in `$TMPDIR/sonoscope-analyze-<PORT>/`. The upload is deleted as soon as the job ends; everything else on `DELETE`, after 1 hour, or when the server restarts. Stems and analyze share one lock, because both run Demucs: only one heavy job at a time. Stopping the server (Ctrl-C, or `tsx watch` restarting) stops running jobs too.
+
+## Runtime
+
+Measured on an Apple M3 Pro, CPU:
+
+| | Song | Time |
+|---|---|---|
+| Analysis alone (`find_loop`) | 2:43 song | 1.2–2.7 s |
+| Analysis alone (`find_loop`) | 2:57 song | 1.4–1.5 s |
+| Full `analyze.py`, 30 s clip | 2:43 song | 16.8 s |
+| Full `analyze.py`, full song | 2:43 song | 64.2 s |
+
+Separation is ~95% of the time; see "Runtime" above for GPU options.
+
+## Known limits
+
+- **4/4 only.** Waltzes and odd meters get 4-beat "bars" that don't line up with the music.
+- **Half/double tempo is ambiguous** for some beats. A 140 BPM trap beat may read as 70, and 170 as 85. Loops still start on real downbeats; a "4-bar" loop at half tempo is 8 bars at full tempo. The genre prior decides near-ties.
+- **The piano stem is unreliable** (see above), so piano is down-weighted everywhere. Jazz and Lo-Fi picks lean on it the most.
+- **Key** is a single key for the whole song. Modulating songs get the dominant key.
+- **Weights are hand-set**, not learned. The synthetic tests check that genre changes the pick in the intended direction, not that the pick is musically "the best". Listening tests with real producers are the real check.
+- Songs with long silent intros or free-time sections can get fewer candidates.
+
+## Loop detection tests
+
+`tests/test_find_loop.py` (part of `pytest tests`) uses synthetic multitracks from `tests/synth.py` with a known tempo, key and downbeats:
+- 92 BPM in A minor: BPM within ±1, key exact, every candidate starts on a downbeat (±50 ms; in practice ±1 ms), lengths exactly 4/8 bars (±1%), candidates don't overlap; plus 75, 100 and 124 BPM
+- a drums-then-chords song: Hip-Hop picks the drum half, R&B the chord half
+- every named error: unsupported genre, missing stem / missing file / corrupt file, length and sample-rate mismatch, too short, silence (no beat), timeout
+- `analyze.py --json`: the four stages in order, the exact set of files, loop WAVs exactly `end − start` long; a bad genre fails before separation and writes nothing; missing input; `--timeout` leaves nothing; SIGTERM stops Demucs and leaves nothing
+- `SONOSCOPE_TEST_AUDIO=song.mp3` adds a real-song run that prints the result

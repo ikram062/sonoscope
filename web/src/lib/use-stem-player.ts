@@ -13,6 +13,37 @@ type Loaded = { key: string; buffer: AudioBuffer; gain: GainNode };
 
 const PEAK_COUNT = 160;
 
+export type LoopRegion = { start: number; end: number };
+
+/** 16-bit PCM WAV from planar float channels. */
+function encodeWav(channels: Float32Array[], sampleRate: number): Blob {
+  const frames = channels[0]?.length ?? 0;
+  const n = channels.length;
+  const view = new DataView(new ArrayBuffer(44 + frames * n * 2));
+  const text = (o: number, t: string) => [...t].forEach((c, i) => view.setUint8(o + i, c.charCodeAt(0)));
+  text(0, "RIFF");
+  view.setUint32(4, 36 + frames * n * 2, true);
+  text(8, "WAVE");
+  text(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, n, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * n * 2, true);
+  view.setUint16(32, n * 2, true);
+  view.setUint16(34, 16, true);
+  text(36, "data");
+  view.setUint32(40, frames * n * 2, true);
+  let o = 44;
+  for (let i = 0; i < frames; i++)
+    for (let c = 0; c < n; c++) {
+      const v = Math.max(-1, Math.min(1, channels[c][i]));
+      view.setInt16(o, v < 0 ? v * 0x8000 : v * 0x7fff, true);
+      o += 2;
+    }
+  return new Blob([view], { type: "audio/wav" });
+}
+
 function rawPeaks(buffer: AudioBuffer) {
   const channels = Array.from({ length: buffer.numberOfChannels }, (_, c) => buffer.getChannelData(c));
   const step = Math.max(1, Math.floor(buffer.length / PEAK_COUNT));
@@ -34,8 +65,10 @@ export function useStemPlayer(sources: PlayerSource[] | null) {
   const ctx = useRef<AudioContext | null>(null);
   const tracks = useRef<Loaded[]>([]);
   const playing = useRef<AudioBufferSourceNode[]>([]);
-  const startedAt = useRef(0); // ctx time at which offset 0 would have played
+  const playFrom = useRef(0); // song position playback started from
+  const playCtx0 = useRef(0); // ctx time when it started
   const offset = useRef(0); // paused position, in seconds
+  const loop = useRef<LoopRegion | null>(null);
 
   const [loaded, setLoaded] = useState(0);
   const [ready, setReady] = useState(false);
@@ -115,7 +148,13 @@ export function useStemPlayer(sources: PlayerSource[] | null) {
   const position = useCallback(() => {
     const ac = ctx.current;
     if (!ac || playing.current.length === 0) return offset.current;
-    return Math.min(duration, Math.max(0, ac.currentTime - startedAt.current));
+    const elapsed = Math.max(0, ac.currentTime - playCtx0.current);
+    const l = loop.current;
+    if (l && l.end > l.start) {
+      const len = l.end - l.start;
+      return l.start + ((((playFrom.current - l.start + elapsed) % len) + len) % len);
+    }
+    return Math.min(duration, playFrom.current + elapsed);
   }, [duration]);
 
   const startAt = useCallback(
@@ -124,13 +163,24 @@ export function useStemPlayer(sources: PlayerSource[] | null) {
       if (!ac || tracks.current.length === 0) return;
       void ac.resume();
       stopSources();
+      const l = loop.current && loop.current.end > loop.current.start ? loop.current : null;
+      if (l && (from < l.start || from >= l.end)) from = l.start;
       const when = ac.currentTime + 0.05;
-      startedAt.current = when - from;
+      playFrom.current = from;
+      playCtx0.current = when;
       playing.current = tracks.current.map(({ buffer, gain }) => {
         const node = ac.createBufferSource();
         node.buffer = buffer;
         node.connect(gain);
-        node.start(when, from, Math.max(0, duration - from));
+        if (l) {
+          // Native, sample-accurate looping: every stem wraps on the same sample.
+          node.loop = true;
+          node.loopStart = l.start;
+          node.loopEnd = l.end;
+          node.start(when, from);
+        } else {
+          node.start(when, from, Math.max(0, duration - from));
+        }
         return node;
       });
       // All sources end together; listen on one.
@@ -156,6 +206,40 @@ export function useStemPlayer(sources: PlayerSource[] | null) {
     if (playing.current.length) pause();
     else startAt(offset.current >= duration ? 0 : offset.current);
   }, [pause, startAt, duration]);
+
+  /** Loop playback between two song positions (seconds), or null for straight playback. */
+  const setLoop = useCallback(
+    (region: LoopRegion | null) => {
+      const prev = loop.current;
+      if (prev?.start === region?.start && prev?.end === region?.end) return;
+      const at = position();
+      loop.current = region;
+      if (playing.current.length) startAt(region && (at < region.start || at >= region.end) ? region.start : at);
+      else if (region) offset.current = region.start;
+    },
+    [position, startAt],
+  );
+
+  /** Mix the tracks between two positions with the given gains into a WAV, like what you hear. */
+  const exportWav = useCallback((region: LoopRegion, gains: Record<string, number>) => {
+    const list = tracks.current;
+    if (!list.length) return null;
+    const sr = list[0].buffer.sampleRate;
+    const a = Math.max(0, Math.round(region.start * sr));
+    const b = Math.min(list[0].buffer.length, Math.round(region.end * sr));
+    const channels = Math.max(...list.map((t) => t.buffer.numberOfChannels));
+    const out = Array.from({ length: channels }, () => new Float32Array(Math.max(0, b - a)));
+    for (const t of list) {
+      const g = gains[t.key] ?? 0;
+      if (!g) continue;
+      for (let c = 0; c < channels; c++) {
+        const src = t.buffer.getChannelData(Math.min(c, t.buffer.numberOfChannels - 1));
+        const dst = out[c];
+        for (let i = 0; i < dst.length; i++) dst[i] += src[a + i] * g;
+      }
+    }
+    return encodeWav(out, sr);
+  }, []);
 
   const seek = useCallback(
     (seconds: number) => {
@@ -186,5 +270,7 @@ export function useStemPlayer(sources: PlayerSource[] | null) {
     pause,
     seek,
     setGains,
+    setLoop,
+    exportWav,
   };
 }

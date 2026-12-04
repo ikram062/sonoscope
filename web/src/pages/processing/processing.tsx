@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion, useSpring, useTransform } from "motion/react";
-import { Check } from "lucide-react";
+import { ArrowLeft, Check, CircleAlert } from "lucide-react";
 import { Mark } from "../../components/brand/logo";
 import { RadialVisualizer } from "../../components/fx/radial-visualizer";
 import { ScopeCorners } from "../../components/fx/scope";
@@ -9,46 +9,138 @@ import { Eyebrow, Num, Serif } from "../../components/ui";
 import { btn } from "../../lib/styles";
 import { genreColor } from "../../lib/sonoscope";
 import { bouncy, easeOutExpo, fadeUp, press, spring, stagger } from "../../lib/motion";
+import {
+  deleteAnalysis,
+  estimateAnalysisSeconds,
+  getAnalysis,
+  startAnalysis,
+  type AnalyzeJob,
+} from "../../lib/analyze-api";
+import { StemApiError } from "../../lib/stems-api";
 
 export type AnalysisState = {
   genre?: string;
   fileName?: string;
   duration?: number;
   bars?: number[] | null;
+  /** The uploaded song. History state can hold a File, so it survives this navigation. */
+  file?: File;
 };
+
+// One upload per visit to this page. React's dev mode mounts effects twice, so
+// without this the song would be uploaded twice (and the second rejected as busy).
+const started = new Map<string, Promise<AnalyzeJob>>();
+
+const STAGE_INDEX: Record<string, number> = { queued: 0, separating: 0, beats: 1, scoring: 2, matching: 3, done: 4 };
 
 export default function ProcessingPage() {
   const navigate = useNavigate();
-  const rawState = useLocation().state as AnalysisState | null;
+  const location = useLocation();
+  const rawState = location.state as AnalysisState | null;
   const state = useMemo(() => rawState ?? {}, [rawState]);
   const genre = state.genre ?? "Hip-Hop";
-  const [p, setP] = useState(4);
+  const [job, setJob] = useState<AnalyzeJob | null>(null);
+  const [error, setError] = useState<{ type: string; message: string } | null>(
+    state.file ? null : { type: "NoTrack", message: "There's no track to analyze. Choose one on the upload page." },
+  );
+  const [now, setNow] = useState(() => Date.now());
+  const [startedAt] = useState(() => Date.now());
+  const jobId = useRef<string | null>(null);
+
+  // Start the analysis once, then poll it every second.
+  useEffect(() => {
+    if (!state.file) return;
+    let alive = true;
+    let poll: ReturnType<typeof setInterval> | undefined;
+    const promise = started.get(location.key) ?? startAnalysis(state.file, genre);
+    started.set(location.key, promise);
+    const fail = (e: unknown) => {
+      if (!alive) return;
+      setError({ type: e instanceof StemApiError ? e.type : "Error", message: (e as Error).message });
+    };
+    promise
+      .then((first) => {
+        if (!alive) return;
+        jobId.current = first.id;
+        setJob(first);
+        poll = setInterval(async () => {
+          try {
+            const next = await getAnalysis(first.id);
+            if (!alive) return;
+            setJob(next);
+            if (next.status !== "running") clearInterval(poll);
+            if (next.status === "error") setError(next.error ?? { type: "Error", message: "Analysis failed" });
+          } catch (e) {
+            clearInterval(poll);
+            fail(e);
+          }
+        }, 1000);
+      })
+      .catch(fail);
+    const tick = setInterval(() => setNow(Date.now()), 250);
+    return () => {
+      alive = false;
+      clearInterval(poll);
+      clearInterval(tick);
+    };
+  }, [state.file, genre, location.key]);
+
+  const stages = [
+    { label: "Separating stems", detail: "Vocals, drums, bass, keys" },
+    { label: "Mapping repetition", detail: "Tempo, bars and sections that recur" },
+    { label: "Scoring loops", detail: "Energy, groove, cleanliness" },
+    { label: `Matching ${genre}`, detail: "Picking the best fit" },
+  ];
+
+  // Separation is ~95% of the work, so it gets most of the bar, paced by an
+  // estimate from the song's length. The analysis stages fill the rest.
+  const stageIndex = STAGE_INDEX[job?.stage ?? "queued"] ?? 0;
+  const estimate = estimateAnalysisSeconds(state.duration || 180);
+  const elapsed = (now - startedAt) / 1000;
+  const p =
+    job?.status === "done"
+      ? 100
+      : stageIndex === 0
+        ? 2 + 78 * Math.min(1, elapsed / estimate)
+        : [0, 84, 90, 96][stageIndex] ?? 96;
 
   const smooth = useSpring(4, { stiffness: 60, damping: 20 });
   const width = useTransform(smooth, (v) => `${v}%`);
   useEffect(() => smooth.set(p), [p, smooth]);
 
-  const stages = [
-    { at: 0, label: "Separating stems", detail: "Vocals, drums, bass, keys" },
-    { at: 30, label: "Mapping repetition", detail: "Finding sections that recur" },
-    { at: 60, label: "Scoring loops", detail: "Energy, groove, cleanliness" },
-    { at: 85, label: `Matching ${genre}`, detail: "Picking the best fit" },
-  ];
-
+  const done = job?.status === "done";
   useEffect(() => {
-    fetch("/api/analyze", { method: "POST" }).catch(() => {});
-    const id = setInterval(() => setP((v) => Math.min(100, v + 3 + Math.random() * 4)), 220);
-    return () => clearInterval(id);
-  }, []);
-
-  const done = p >= 100;
-  useEffect(() => {
-    if (!done) return;
-    const t = setTimeout(() => navigate("/result/sonoscope-demo", { replace: true, state }), 1100);
+    if (!done || !job) return;
+    const t = setTimeout(
+      () => navigate(`/result/${job.id}`, { replace: true, state: { ...state, file: undefined } }),
+      1100,
+    );
     return () => clearTimeout(t);
-  }, [done, navigate, state]);
+  }, [done, job, navigate, state]);
 
-  const current = stages.findLastIndex((s) => p >= s.at);
+  const current = Math.min(stageIndex, stages.length - 1);
+  const cancel = () => {
+    if (jobId.current) void deleteAnalysis(jobId.current);
+    navigate("/upload");
+  };
+
+  if (error) {
+    return (
+      <section className="mx-auto flex min-h-[calc(100vh-6rem)] max-w-xl flex-col items-center justify-center px-5 pb-16 pt-4 text-center">
+        <motion.div variants={fadeUp} className="glass w-full rounded-[28px] bg-ink-2/50 p-8">
+          <CircleAlert size={28} className="mx-auto text-danger" />
+          <h1 className="mt-5 text-2xl font-semibold tracking-[-.03em]">
+            {error.type === "NoTrack" ? "Nothing to analyze" : "The analysis didn't finish"}
+          </h1>
+          <p className="mt-3 text-sm leading-6 text-paper/55">{error.message}</p>
+          {error.type !== "NoTrack" && <p className="mt-1 font-mono text-[11px] text-paper/30">{error.type}</p>}
+          <Link to="/upload" className={`${btn.primary} mt-7`}>
+            <ArrowLeft size={16} /> Back to upload
+          </Link>
+        </motion.div>
+      </section>
+    );
+  }
 
   return (
     <section className="mx-auto flex min-h-[calc(100vh-6rem)] max-w-3xl flex-col items-center justify-center px-5 pb-16 pt-4">
@@ -132,7 +224,11 @@ export default function ProcessingPage() {
                 animate={{ y: 0, opacity: 1 }}
                 exit={{ y: -18, opacity: 0 }}
               >
-                {done ? "Done — opening your loop" : stages[current].label + "…"}
+                {done
+                  ? "Done — opening your loop"
+                  : stageIndex === 0
+                    ? `${stages[0].label}… ${Math.floor(elapsed)} s`
+                    : stages[current].label + "…"}
               </motion.span>
             </AnimatePresence>
           </span>
@@ -214,7 +310,7 @@ export default function ProcessingPage() {
         variants={{ hidden: { opacity: 0 }, show: { opacity: 1, transition: { delay: 1 } } }}
         className="mt-6 flex justify-center"
       >
-        <motion.button {...press} type="button" onClick={() => navigate("/upload")} className={btn.ghost}>
+        <motion.button {...press} type="button" onClick={cancel} className={btn.ghost}>
           Cancel
         </motion.button>
       </motion.div>

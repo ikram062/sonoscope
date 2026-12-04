@@ -1,6 +1,6 @@
 import express, { Router } from 'express'
+import { HeavyJobBusyError } from '../services/heavy-job.js'
 import {
-  StemsBusyError,
   deleteJob,
   describeJob,
   getJob,
@@ -45,7 +45,7 @@ router.post('/', express.raw({ type: () => true, limit: '100mb' }), async (req, 
     const job = await startJob({ data: req.body, fileName, clipSeconds: clip, device })
     res.status(202).json(describeJob(job))
   } catch (err) {
-    if (err instanceof StemsBusyError) {
+    if (err instanceof HeavyJobBusyError) {
       res.status(409).json({ error: { type: 'Busy', message: err.message } })
       return
     }

@@ -1,19 +1,17 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { PYTHON, acquireHeavyJob, isPythonReady as scriptReady, pythonScript, releaseHeavyJob } from './heavy-job.js'
 
 // Runs the Python stem separator (stems/separate.py) as a background job.
 // Jobs live in memory and their files in the OS temp dir; both are dropped
 // on DELETE, after JOB_TTL_MS, or when the server restarts.
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
-const SCRIPT = path.join(repoRoot, 'stems', 'separate.py')
-const PYTHON = process.env.STEMS_PYTHON ?? path.join(repoRoot, 'stems', '.venv', 'bin', 'python')
-const WORK_ROOT = path.join(os.tmpdir(), 'sonoscope-stems')
+const SCRIPT = pythonScript('separate.py')
+// One folder per port, so a second server (e.g. a test instance) never wipes this one's jobs.
+const WORK_ROOT = path.join(os.tmpdir(), `sonoscope-stems-${process.env.PORT ?? '3000'}`)
 const JOB_TTL_MS = 60 * 60 * 1000
 
 export const STEM_NAMES = ['vocals', 'drums', 'bass', 'guitar', 'piano', 'other'] as const
@@ -39,10 +37,8 @@ type Job = {
 
 const jobs = new Map<string, Job>()
 
-export class StemsBusyError extends Error {}
-
 export function isPythonReady() {
-  return existsSync(PYTHON) && existsSync(SCRIPT)
+  return scriptReady(SCRIPT)
 }
 
 export async function resetWorkDir() {
@@ -55,17 +51,18 @@ export async function startJob(opts: {
   clipSeconds: number | null
   device: string
 }): Promise<Job> {
-  // Demucs uses every core; running two at once just makes both slow.
-  if ([...jobs.values()].some((j) => j.status === 'running')) {
-    throw new StemsBusyError('A separation is already running. Wait for it to finish.')
-  }
-
   const id = randomUUID()
+  acquireHeavyJob(id) // throws HeavyJobBusyError if a separation or analysis is running
   const dir = path.join(WORK_ROOT, id)
-  await mkdir(dir, { recursive: true })
   const ext = path.extname(opts.fileName).toLowerCase().replace(/[^.a-z0-9]/g, '')
   const input = path.join(dir, `input${ext}`)
-  await writeFile(input, opts.data)
+  try {
+    await mkdir(dir, { recursive: true })
+    await writeFile(input, opts.data)
+  } catch (err) {
+    releaseHeavyJob(id)
+    throw err
+  }
 
   const args = [SCRIPT, input, '--out', path.join(dir, 'stems'), '--device', opts.device, '--json']
   if (opts.clipSeconds) args.push('--clip', String(opts.clipSeconds))
@@ -90,10 +87,12 @@ export async function startJob(opts: {
   proc.stdout.on('data', (d) => (stdout += d))
   proc.stderr.on('data', (d) => (stderr += d))
   proc.on('error', (err) => {
+    releaseHeavyJob(id)
     job.status = 'error'
     job.error = { type: 'SpawnError', message: `Could not start ${PYTHON}: ${err.message}` }
   })
   proc.on('close', () => {
+    releaseHeavyJob(id)
     job.proc = null
     job.finishedAt = Date.now()
     // The user's upload isn't needed once the stems exist (or the job failed).
@@ -148,6 +147,11 @@ export function describeJob(job: Job) {
       : null,
     error: job.error ?? null,
   }
+}
+
+/** Stop every running job (server shutdown). separate.py cleans up its own output on SIGTERM. */
+export function stopAllJobs() {
+  for (const job of jobs.values()) job.proc?.kill('SIGTERM')
 }
 
 export async function deleteJob(id: string) {

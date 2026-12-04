@@ -13,6 +13,11 @@
 #                      first-run model download fails with CERTIFICATE_VERIFY_FAILED;
 #                      separate.py points SSL_CERT_FILE at certifi's bundle.
 #   numpy 2.x          works with torch 2.5.1 (verified).
+#   librosa==1.0.1     loop detection (find_loop.py): tempo, beats, onsets, chroma.
+#                      1.0.1 + numba 0.68.1 + llvmlite 0.50 support numpy 2.5 and
+#                      Python 3.12 without downgrading anything Demucs needs.
+#                      numba compiles on first use: the very first run after
+#                      install takes ~25 s extra, then it is cached (~1 s).
 #
 # For a CUDA machine, install the matching CUDA build of torch 2.5.1 first, e.g.
 #   pip install torch==2.5.1 torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cu121
@@ -20,35 +25,53 @@
 
 certifi==2026.7.22
 cffi==2.1.1
+charset-normalizer==3.5.3
 cloudpickle==3.1.2
+decorator==5.3.2
 demucs==4.0.1
 dora_search==0.1.13
 einops==0.8.2
 filelock==4.1.1
 fsspec==2026.9.0
+idna==3.20
 iniconfig==2.3.1
 Jinja2==3.1.6
+joblib==1.6.0
 julius==0.2.8
 lameenc==1.8.4
+lazy-loader==0.6
+librosa==1.0.1
+llvmlite==0.50.0
 MarkupSafe==3.0.4
 mpmath==1.3.0
+msgpack==1.2.4
+narwhals==2.30.0
 networkx==3.7
+numba==0.68.1
 numpy==2.5.4
 omegaconf==2.4.0
 openunmix==1.3.0
 packaging==26.3
+platformdirs==4.14.9
 pluggy==1.6.0
+pooch==1.9.0
 pycparser==3.11
 Pygments==2.21.0
 pytest==9.1.1
 PyYAML==6.0.3
+requests==2.34.2
 retrying==1.4.2
+scikit-learn==1.9.1
+scipy==1.18.1
 setuptools==84.0.0
 soundfile==0.14.0
+soxr==1.2.0
 submitit==1.5.4
 sympy==1.13.1
+threadpoolctl==3.8.0
 torch==2.5.1
 torchaudio==2.5.1
 tqdm==4.70.1
 treetable==0.2.6
 typing_extensions==4.16.0
+urllib3==2.8.0

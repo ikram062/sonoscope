@@ -241,7 +241,7 @@ export default function UploadPage() {
   const analyze = () => {
     if (!file) return;
     audio.current?.pause();
-    navigate("/processing", { state: { genre, fileName: file.name, duration, bars } });
+    navigate("/processing", { state: { genre, fileName: file.name, duration, bars, file } });
   };
 
   const ready = !!file && !decoding;
