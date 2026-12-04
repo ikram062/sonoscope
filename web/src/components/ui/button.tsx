@@ -54,4 +54,6 @@ function Button({
   )
 }
 
+// buttonVariants is shared with other shadcn components; fast refresh just reloads this file.
+// eslint-disable-next-line react-refresh/only-export-components
 export { Button, buttonVariants }
