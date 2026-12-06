@@ -101,7 +101,8 @@ export function AccountActions() {
         <Link to="/sign-in" className={`${btn.ghost} h-9`}>
           Sign in
         </Link>
-        <Link to="/sign-up" className={`${btn.primary} h-9 px-3.5`}>
+        {/* No room on phones; the sign-in page links to sign-up. */}
+        <Link to="/sign-up" className={`${btn.primary} h-9 px-3.5 max-sm:hidden`}>
           Get started
         </Link>
       </>

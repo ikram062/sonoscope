@@ -1,18 +1,39 @@
 import type { ReactNode } from "react";
-import { Link, NavLink } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
+import { Library as LibraryIcon, Sparkles, Split } from "lucide-react";
 import { useScroll, useMotionValueEvent } from "motion/react";
 import { useState } from "react";
 import { Logo } from "./brand/logo";
 import { AccountActions } from "./auth";
 import { Atmosphere } from "./fx/atmosphere";
 
-const links = [
-  { to: "/upload", label: "Analyze" },
-  { to: "/library", label: "Library" },
+const tabs = [
+  {
+    to: "/stems",
+    label: "Stem Separator",
+    icon: Split,
+    tint: "text-mint",
+    match: (p: string) => p.startsWith("/stems"),
+  },
+  {
+    to: "/upload",
+    label: "AI Sample Finder",
+    icon: Sparkles,
+    tint: "text-orchid",
+    match: (p: string) => p === "/upload" || p === "/processing" || p.startsWith("/result"),
+  },
+  {
+    to: "/library",
+    label: "Library",
+    icon: LibraryIcon,
+    tint: "text-iris",
+    match: (p: string) => p.startsWith("/library"),
+  },
 ];
 
 /** Full-width app header: logo and navigation on the left, account on the right. */
 export function Nav() {
+  const { pathname } = useLocation();
   const { scrollY } = useScroll();
   const [scrolled, setScrolled] = useState(false);
   useMotionValueEvent(scrollY, "change", (y) => setScrolled(y > 4));
@@ -21,20 +42,24 @@ export function Nav() {
     <header
       className={`frost fixed inset-x-0 top-0 z-50 border-b transition-colors duration-300 ${scrolled ? "border-white/[.08] bg-ink/70" : "border-white/[.05] bg-ink/25"}`}
     >
-      <div className="container-wide flex h-16 items-center gap-8">
+      <div className="container-wide flex h-16 items-center gap-3 sm:gap-8">
         <Logo />
-        <nav aria-label="Main" className="hidden items-center gap-1 sm:flex">
-          {links.map((l) => (
-            <NavLink
-              key={l.to}
-              to={l.to}
-              className={({ isActive }) =>
-                `rounded-lg px-3 py-2 text-sm transition-colors ${isActive ? "bg-white/[.07] text-paper" : "text-paper/60 hover:text-paper"}`
-              }
-            >
-              {l.label}
-            </NavLink>
-          ))}
+        <nav aria-label="Main" className="flex items-center gap-0.5 sm:gap-1">
+          {tabs.map((t) => {
+            const active = t.match(pathname);
+            return (
+              <Link
+                key={t.to}
+                to={t.to}
+                aria-current={active ? "page" : undefined}
+                aria-label={t.label}
+                className={`flex h-9 items-center gap-2 rounded-lg px-2.5 text-sm transition-colors sm:px-3 ${active ? "bg-white/[.07] text-paper" : "text-paper/60 hover:text-paper"}`}
+              >
+                <t.icon size={15} className={active ? t.tint : ""} />
+                <span className="hidden md:inline">{t.label}</span>
+              </Link>
+            );
+          })}
         </nav>
         <div className="ml-auto flex items-center gap-2">
           <AccountActions />
@@ -75,7 +100,8 @@ export function Footer() {
         <FooterColumn
           title="Product"
           items={[
-            ["Analyze a track", "/upload"],
+            ["Stem Separator", "/stems"],
+            ["AI Sample Finder", "/upload"],
             ["Library", "/library"],
           ]}
         />
