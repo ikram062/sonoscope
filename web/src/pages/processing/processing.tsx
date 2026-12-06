@@ -31,7 +31,7 @@ export type AnalysisState = {
 // without this the song would be uploaded twice (and the second rejected as busy).
 const started = new Map<string, Promise<AnalyzeJob>>();
 
-const STAGE_INDEX: Record<string, number> = { queued: 0, separating: 0, beats: 1, scoring: 2, matching: 3, done: 4 };
+const STAGE_INDEX: Record<string, number> = { queued: 0, separating: 0, beats: 1, scoring: 2, matching: 2, deciding: 3, done: 4 };
 
 export default function ProcessingPage() {
   const navigate = useNavigate();
@@ -88,8 +88,8 @@ export default function ProcessingPage() {
   const stages = [
     { label: "Separating stems", detail: "Vocals, drums, bass, keys" },
     { label: "Mapping repetition", detail: "Tempo, bars and sections that recur" },
-    { label: "Scoring loops", detail: "Energy, groove, cleanliness" },
-    { label: `Matching ${genre}`, detail: "Picking the best fit" },
+    { label: "Measuring loops", detail: "Every 4- and 8-bar section: stems, groove, seams" },
+    { label: `AI picking a ${genre} loop`, detail: "Claude weighs the sections and explains its pick" },
   ];
 
   // Separation is ~95% of the work, so it gets most of the bar, paced by an
@@ -102,7 +102,7 @@ export default function ProcessingPage() {
       ? 100
       : stageIndex === 0
         ? 2 + 78 * Math.min(1, elapsed / estimate)
-        : [0, 84, 90, 96][stageIndex] ?? 96;
+        : [0, 82, 86, 90][stageIndex] ?? 96;
 
   const smooth = useSpring(4, { stiffness: 60, damping: 20 });
   const width = useTransform(smooth, (v) => `${v}%`);

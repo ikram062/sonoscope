@@ -31,6 +31,7 @@ import numpy as np
 import soundfile as sf
 
 from find_loop import GENRE_LABEL, STEM_NAMES, LoopDetectionError, find_loop, normalize_genre
+from loop_agent import choose_with_ai
 from separate import StemSeparationError, separate_stems
 
 DEFAULT_TIMEOUT_S = 600.0
@@ -40,7 +41,9 @@ STAGE_LABEL = {
     "beats": "Mapping repetition",
     "scoring": "Scoring loops",
     "matching": "Matching {genre}",
+    "deciding": "AI choosing the loop",
 }
+AI_TIMEOUT_S = 150.0
 
 
 class AnalysisTimeoutError(LoopDetectionError, TimeoutError):
@@ -71,6 +74,23 @@ def _cut(src: Path, dst: Path, start: float, end: float) -> None:
     sf.write(str(dst), np.clip(data, -1.0, 1.0), sr, subtype="PCM_16")
 
 
+def _pick_loop(mix: Path, stems: dict[str, str], genre: str, timeout: float, stage) -> dict:
+    """Measure every loop window (find_loop), then let the Claude agent decide and explain.
+
+    The agent gets at most AI_TIMEOUT_S and never fails the analysis: without it
+    the rule-based pick stays (result["decided_by"] says which one it is).
+    """
+    started = time.monotonic()
+    context: dict = {}
+    result = find_loop(mix, stems, genre, timeout=timeout, on_stage=stage, context=context)
+    stage("deciding")
+    budget = min(AI_TIMEOUT_S, timeout - (time.monotonic() - started) - 5)
+    if budget < 10:
+        result["decided_by"] = {"kind": "rules", "why": "No time left for the AI step"}
+        return result
+    return choose_with_ai(result, context, normalize_genre(genre), timeout=budget)
+
+
 def _write_loop_files(work: Path, out: Path, mix: Path, stems: dict[str, Path], result: dict) -> dict[str, Path]:
     """Cut the best loop from the mix and every stem into `work`, add result.json.
 
@@ -94,7 +114,7 @@ def _write_loop_files(work: Path, out: Path, mix: Path, stems: dict[str, Path], 
     return produced
 
 
-def rescore(job_dir: str | os.PathLike, genre: str, timeout: float = 120, on_stage=None) -> dict:
+def rescore(job_dir: str | os.PathLike, genre: str, timeout: float = 240, on_stage=None) -> dict:
     """Re-pick the loop of a finished analysis for another genre, without separating again.
 
     Replaces result.json, loop.wav and loop_<stem>.wav in job_dir. If anything
@@ -104,7 +124,7 @@ def rescore(job_dir: str | os.PathLike, genre: str, timeout: float = 120, on_sta
     out = Path(job_dir).expanduser().resolve()
     mix = out / "mix.wav"
     stems = {s: out / f"{s}.wav" for s in STEM_NAMES}
-    result = find_loop(mix, {s: str(p) for s, p in stems.items()}, genre, timeout=timeout, on_stage=on_stage)
+    result = _pick_loop(mix, {s: str(p) for s, p in stems.items()}, genre, timeout, on_stage or (lambda _s: None))
     work = Path(tempfile.mkdtemp(prefix=".rescore-tmp-", dir=out))
     try:
         produced = _write_loop_files(work, out, mix, stems, result)
@@ -150,7 +170,7 @@ def analyze(
         mix = work / "mix.wav"
         _decode(src, mix, clip_seconds, remaining())
 
-        result = find_loop(mix, stems, genre, timeout=remaining(), on_stage=stage)
+        result = _pick_loop(mix, stems, genre, remaining(), stage)
 
         produced = _write_loop_files(work, out, mix, {s: Path(p) for s, p in stems.items()}, result)
         # Keep the song itself (16-bit) so the loop can be re-picked for another genre later.
@@ -228,6 +248,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"{result['bpm']} BPM, {result['key']}, genre {result['genre']}")
     print(f"best loop: {best['start']:.2f}s - {best['end']:.2f}s ({best['bars']} bars), score {best['score']}")
     print(f"why: {best['reason']}")
+    decided = result.get("decided_by", {})
+    print("decided by: " + (f"AI ({decided.get('model')})" if decided.get("kind") == "ai" else f"rules ({decided.get('why')})"))
     print(f"files in {Path(args.rescore or args.out).resolve()}")
     print(f"runtime {elapsed:.1f}s")
     return 0

@@ -391,6 +391,7 @@ def find_loop(
     timeout: float = 120,
     *,
     on_stage: Callable[[str], None] | None = None,
+    context: dict | None = None,
 ) -> dict:
     """Find the best 4 or 8 bar loop in the mix for the given genre.
 
@@ -399,6 +400,8 @@ def find_loop(
     "beats", "scoring" and "matching" as analysis progresses.
 
     Returns {bpm, key, genre, duration, best, candidates}; see README.md.
+    If `context` is a dict, it is filled with every scored window and the
+    bar-by-bar measurements, for loop_agent.py to reason over.
     Raises a LoopDetectionError subclass on any failure; never returns a
     partial result.
     """
@@ -657,6 +660,18 @@ def find_loop(
         if len(picked) == max(1, top_k):
             break
 
+    if context is not None:
+        context.update({
+            "candidates": candidates,  # every 4/8-bar window, best rule score first
+            "n_bars": n_bars,
+            "bar_times": [float(t) for t in downbeat_times[:n_bars + 1]],
+            "bar_energy": (bar_energy / (bar_energy.max() + 1e-9)).tolist(),
+            "bar_presence": {
+                s: [min(1.0, _window_mean(cum[s], int(downbeats[k]), int(downbeats[k + 1])) / p95[s]) for k in range(n_bars)]
+                for s in STEM_NAMES
+            },
+            "bar_sim": bar_sim,
+        })
     out = [_describe(c, genre) for c in picked]
     return {
         "bpm": round(bpm, 1),

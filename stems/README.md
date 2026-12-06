@@ -178,9 +178,13 @@ The synthetic clip (tones + noise) isn't real music. The model drops part of it,
 
 # Loop detection (Sonoscope)
 
-The second step of the pipeline: given a song, its six stems and a genre, find the best 4 or 8 bar loop to sample and explain why. Everything is deterministic signal processing (librosa + numpy). There's no model training and no LLM.
+The second step of the pipeline: given a song, its six stems and a genre, find the best 4 or 8 bar loop to sample and explain why. It has two parts:
 
-- `find_loop.py`: `find_loop(mix_path, stems, genre, top_k=3, timeout=120)`, the analysis on its own
+1. **Measuring** (`find_loop.py`, deterministic signal processing with librosa + numpy): tempo, beat grid, bars, key, and measurements of every 4- and 8-bar window (which stems play, repetition, seam, energy, groove). It also produces a rule-based pick from per-genre weights.
+2. **Deciding** (`loop_agent.py`, a Claude agent): Claude reads the measurements with tools, inspects the windows it finds promising, then chooses the loop, writes the explanation and sets the stem mix for the genre. Claude can't hear the audio; it reasons over the measurements. Loop bounds and metronome clicks always come from the measured beat grid.
+
+- `find_loop.py`: `find_loop(mix_path, stems, genre, top_k=3, timeout=120, context=None)`, the measuring and the rule-based pick
+- `loop_agent.py`: `choose_with_ai(result, context, genre)`, the agent (see "The AI decision" below)
 - `analyze.py`: the whole job (separate → find the loop → cut the loop WAVs), with a CLI for the server
 - `server/src/routes/analyze.routes.ts`: `/api/analyze`, a background job like `/api/stems`
 
@@ -245,6 +249,30 @@ The weights live in `WEIGHTS` in `find_loop.py`. They're a reasonable first gues
 
 9. **Explanation.** Built from the two features that contributed most to the score (no LLM). Example: *"This section repeats 3 times and has a clean, isolated drum pattern and almost no vocals in the way, a strong Hip-Hop pick."* Plus 2–4 short bullets such as "Starts on a downbeat, no click at the seam".
 
+## The AI decision (`loop_agent.py`)
+
+After `find_loop`, a Claude agent (`claude-opus-5-5`, through the Anthropic SDK's tool runner) makes the call. Its tools:
+
+| Tool | What Claude gets |
+|---|---|
+| `song_overview` | the arrangement bar by bar: time, a section letter (bars with the same chords, rhythm and stems share a letter), energy, each stem's presence |
+| `list_candidates` | the 10 strongest non-overlapping windows by the rule-based score, with their measurements |
+| `inspect_window` | any 4- or 8-bar window in detail, bar by bar, and where its material repeats |
+| `choose_loop` | the decision: the window, a headline and 2–4 reasons for the producer, a 0–100 genre match, a level per stem with notes, up to two alternatives |
+
+The system prompt tells Claude what producers of the chosen genre look for, how to read each measurement, and to write for a beatmaker (no raw numbers, no claims of having listened). Effort is `medium`; a decision usually takes 4–6 API round trips, about 20–60 s.
+
+**Credentials.** `ANTHROPIC_API_KEY` in `server/.env` (the server passes its environment to Python), or `ant auth login` on the machine running the server. Each analysis or re-score makes one agent run.
+
+**Fallback.** Without credentials, on any API error, after 150 s, or with `SONOSCOPE_AI=off`, the rule-based pick is kept. The analysis never fails because of the AI step. `result.decided_by` says which way it went:
+
+```jsonc
+"decided_by": {"kind": "ai", "model": "claude-opus-5-5", "steps": ["Read the song's arrangement: …", "Inspected bars 17-24 (0:41.20)", "Chose bars 17-24"]}
+"decided_by": {"kind": "rules", "why": "No Claude credentials: set ANTHROPIC_API_KEY (or run `ant auth login`)"}
+```
+
+The request opts into server-side refusal fallbacks (`fallbacks: "default"`), so if a safety classifier ever declined, the API would retry on a fallback model.
+
 ## Return format (contract for the UI and the database)
 
 `find_loop()` returns, and `analyze.py` writes to `result.json`:
@@ -265,9 +293,12 @@ The weights live in `WEIGHTS` in `find_loop.py`. They're a reasonable first gues
     "reasons": ["Starts on a downbeat, no click at the seam", "Low vocal bleed"],
     "loop_stems": ["DRUMS", "BASS"]   // Prisma StemType values that carry the loop, loudest first
   },
-  "candidates": [ /* up to top_k (3) items like `best`, best first; candidates[0] == best */ ]
+  "candidates": [ /* up to top_k (3) items like `best`, best first; candidates[0] == best */ ],
+  "decided_by": { "kind": "ai", "model": "…", "steps": ["…"] }   // or { "kind": "rules", "why": "…" }; set by analyze.py
 }
 ```
+
+When Claude decided, `best.reason`, `reasons`, `score` (its 0–100 genre match), `mix` and `mix_notes` are Claude's; `start`, `end`, `beats` and `loop_stems` are always measured.
 
 `analyze.py` adds `"files"` (absolute paths of the WAVs). The server strips it and returns URLs instead.
 
@@ -284,11 +315,12 @@ With `--json`, one line per stage on stdout:
 {"stage": "beats",      "label": "Mapping repetition"}
 {"stage": "scoring",    "label": "Scoring loops"}
 {"stage": "matching",   "label": "Matching Hip-Hop"}
+{"stage": "deciding",   "label": "AI choosing the loop"}
 {"stage": "done", "runtime_s": 64.2, "result": { … }}      // or:
 {"stage": "error", "error": {"type": "UnsupportedGenreError", "message": "…"}}
 ```
 
-The labels match the four steps on the web app's Processing page.
+The Processing page shows four steps: separating, mapping, measuring (scoring + matching) and the AI decision.
 
 ## API (`/api/analyze`)
 
@@ -324,7 +356,8 @@ Separation is ~95% of the time; see "Runtime" above for GPU options.
 - **Half/double tempo is ambiguous** for some beats. A 140 BPM trap beat may read as 70, and 170 as 85. Loops still start on real downbeats; a "4-bar" loop at half tempo is 8 bars at full tempo. The genre prior decides near-ties.
 - **The piano stem is unreliable** (see above), so piano is down-weighted everywhere. Jazz and Lo-Fi picks lean on it the most.
 - **Key** is a single key for the whole song. Modulating songs get the dominant key.
-- **Weights are hand-set**, not learned. The synthetic tests check that genre changes the pick in the intended direction, not that the pick is musically "the best". Listening tests with real producers are the real check.
+- **Claude decides from measurements, not sound.** It sees which stems play, how loud, what repeats and how clean the seam is, but not timbre or vibe.
+- **Weights are hand-set**, not learned (they drive the shortlist and the fallback pick). The synthetic tests check that genre changes the pick in the intended direction, not that the pick is musically "the best". Listening tests with real producers are the real check.
 - Songs with long silent intros or free-time sections can get fewer candidates.
 
 ## Loop detection tests
@@ -333,5 +366,7 @@ Separation is ~95% of the time; see "Runtime" above for GPU options.
 - 92 BPM in A minor: BPM within ±1, key exact, every candidate starts on a downbeat (±50 ms; in practice ±1 ms), lengths exactly 4/8 bars (±1%), candidates don't overlap; plus 75, 100 and 124 BPM
 - a drums-then-chords song: Hip-Hop picks the drum half, R&B the chord half
 - every named error: unsupported genre, missing stem / missing file / corrupt file, length and sample-rate mismatch, too short, silence (no beat), timeout
-- `analyze.py --json`: the four stages in order, the exact set of files, loop WAVs exactly `end − start` long; a bad genre fails before separation and writes nothing; missing input; `--timeout` leaves nothing; SIGTERM stops Demucs and leaves nothing
+- `analyze.py --json`: the five stages in order, the exact set of files, loop WAVs exactly `end − start` long; a bad genre fails before separation and writes nothing; missing input; `--timeout` leaves nothing; SIGTERM stops Demucs and leaves nothing
 - `SONOSCOPE_TEST_AUDIO=song.mp3` adds a real-song run that prints the result
+
+`tests/test_loop_agent.py` covers the agent without calling the API (`tests/conftest.py` sets `SONOSCOPE_AI=off`): the tools' output, section letters, input validation, how a decision replaces the rule-based pick (clamping, overlapping alternatives dropped, beat grid kept), the fallbacks, and the real decorated tools driven by a scripted runner.

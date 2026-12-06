@@ -6,7 +6,9 @@ import Tooltip from "@mui/material/Tooltip";
 import {
   ArrowLeft,
   AudioWaveform,
+  Bot,
   Check,
+  ChevronDown,
   CircleAlert,
   Download,
   Metronome,
@@ -116,6 +118,7 @@ export default function ResultPage() {
   const [job, setJob] = useState<AnalyzeJob | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [rescoring, setRescoring] = useState(false);
+  const [showSteps, setShowSteps] = useState(false);
   useEffect(() => {
     if (!live) return;
     let alive = true;
@@ -646,7 +649,26 @@ export default function ResultPage() {
           <motion.div variants={fadeUp} className="glass ring-spectrum relative overflow-hidden rounded-[28px] bg-ink-2/40 p-6 sm:p-8">
             <div aria-hidden className="absolute -right-32 -top-32 size-96 bg-[radial-gradient(closest-side,rgba(230,168,255,.14),transparent)]" />
             <div className="relative flex items-center justify-between gap-3">
-              <Eyebrow icon={<Sparkles size={13} className="text-orchid" />}>Why this loop</Eyebrow>
+              <div className="flex items-center gap-2.5">
+                <Eyebrow icon={<Sparkles size={13} className="text-orchid" />}>Why this loop</Eyebrow>
+                {result?.decided_by && (
+                  <Tooltip
+                    arrow
+                    title={
+                      result.decided_by.kind === "ai"
+                        ? `Picked and explained by ${result.decided_by.model}, from the measured stems, beats and sections`
+                        : `Rule-based pick: ${result.decided_by.why}`
+                    }
+                  >
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] ${result.decided_by.kind === "ai" ? "bg-orchid/15 text-orchid" : "bg-white/[.06] text-paper/50"}`}
+                    >
+                      <Bot size={12} />
+                      {result.decided_by.kind === "ai" ? "Chosen by Claude" : "Rule-based"}
+                    </span>
+                  </Tooltip>
+                )}
+              </div>
               <AnimatePresence>
                 {modified && (
                   <motion.span
@@ -677,7 +699,7 @@ export default function ResultPage() {
             </div>
             <div className="relative mt-6">
               <div className="flex items-center justify-between text-xs">
-                <span className="text-paper/45">Loop confidence</span>
+                <span className="text-paper/45">{result?.decided_by?.kind === "ai" ? "Genre match" : "Loop confidence"}</span>
                 <span className="text-sm text-mint">
                   {modified ? "—" : <Num value={result?.best.score ?? 94} suffix="%" />}
                 </span>
@@ -712,9 +734,41 @@ export default function ResultPage() {
                 </motion.li>
               ))}
             </motion.ul>
+            {result?.decided_by?.kind === "ai" && result.decided_by.steps.length > 0 && (
+              <div className="relative mt-6">
+                <button
+                  type="button"
+                  onClick={() => setShowSteps((v) => !v)}
+                  aria-expanded={showSteps}
+                  className="inline-flex items-center gap-1.5 text-xs text-paper/45 transition-colors hover:text-paper/80"
+                >
+                  How Claude decided
+                  <motion.span animate={{ rotate: showSteps ? 180 : 0 }} transition={spring} className="grid">
+                    <ChevronDown size={13} />
+                  </motion.span>
+                </button>
+                <AnimatePresence initial={false}>
+                  {showSteps && (
+                    <motion.ol
+                      initial={{ height: 0, opacity: 0 }}
+                      animate={{ height: "auto", opacity: 1 }}
+                      exit={{ height: 0, opacity: 0 }}
+                      className="overflow-hidden"
+                    >
+                      {result.decided_by.steps.map((step, i) => (
+                        <li key={`${i}-${step}`} className="mt-2 flex gap-2.5 text-xs leading-5 text-paper/50">
+                          <span className="font-mono text-paper/30">{String(i + 1).padStart(2, "0")}</span>
+                          {step}
+                        </li>
+                      ))}
+                    </motion.ol>
+                  )}
+                </AnimatePresence>
+              </div>
+            )}
             <div className="relative mt-7 border-t border-white/[.07] pt-6">
               <p className="font-mono text-[10px] uppercase tracking-[.2em] text-paper/35">
-                {rescoring ? "Re-scoring…" : "Re-score for a different genre"}
+                {rescoring ? "Claude is re-picking…" : "Re-score for a different genre"}
               </p>
               <div className="mt-3.5 flex flex-wrap gap-1.5">
                 {genres.map((g) => {
@@ -771,7 +825,9 @@ export default function ResultPage() {
             </div>
             {result?.best.mix_notes?.length ? (
               <div className="mt-4 rounded-2xl bg-white/[.03] px-4 py-3 text-xs leading-5 text-paper/55">
-                <p className="font-medium text-paper/75">Auto-mixed for {genre}</p>
+                <p className="font-medium text-paper/75">
+                  {result.decided_by?.kind === "ai" ? "Mixed by Claude" : "Auto-mixed"} for {genre}
+                </p>
                 {result.best.mix_notes.map((n) => (
                   <p key={n}>{n}</p>
                 ))}

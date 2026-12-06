@@ -18,6 +18,11 @@ export type LoopPick = {
   mix_notes?: string[];
 };
 
+/** Who chose the loop: Claude (with the steps it took), or the rule-based fallback (and why). */
+export type DecidedBy =
+  | { kind: "ai"; model: string; steps: string[] }
+  | { kind: "rules"; why: string };
+
 export type LoopResult = {
   bpm: number;
   key: string;
@@ -25,12 +30,13 @@ export type LoopResult = {
   duration: number;
   best: LoopPick;
   candidates: LoopPick[];
+  decided_by?: DecidedBy;
 };
 
 export type AnalyzeJob = {
   id: string;
   status: "running" | "done" | "error";
-  stage: "queued" | "separating" | "beats" | "scoring" | "matching" | "done" | "error";
+  stage: "queued" | "separating" | "beats" | "scoring" | "matching" | "deciding" | "done" | "error";
   stageLabel: string;
   fileName: string;
   genre: string;
@@ -91,7 +97,7 @@ export async function getAnalysis(id: string) {
   return parse<AnalyzeJob>(await fetch(`/api/analyze/${id}`));
 }
 
-/** Re-pick the loop for another genre. Takes a few seconds (no new separation). */
+/** Re-pick the loop for another genre: no new separation, but the AI decides again (~20-60 s). */
 export async function rescoreAnalysis(id: string, genre: string) {
   const q = new URLSearchParams({ genre: GENRE_ENUM[genre] ?? genre });
   return parse<AnalyzeJob>(await fetch(`/api/analyze/${id}/rescore?${q}`, { method: "POST" }));
@@ -103,5 +109,5 @@ export function deleteAnalysis(id: string) {
 
 /** Rough wall time for the whole analysis on the M3 Pro CPU we benchmarked. */
 export function estimateAnalysisSeconds(audioSeconds: number) {
-  return 6 + audioSeconds * 0.36;
+  return 6 + audioSeconds * 0.36; // separation only; the AI step adds ~20-60 s after it
 }

@@ -253,9 +253,10 @@ def test_cli_json_stages_and_files(clip, tmp_path):
                           capture_output=True, text=True, timeout=300)
     assert proc.returncode == 0, proc.stderr
     lines = [json.loads(line) for line in proc.stdout.strip().splitlines()]
-    assert [line["stage"] for line in lines] == ["separating", "beats", "scoring", "matching", "done"]
+    assert [line["stage"] for line in lines] == ["separating", "beats", "scoring", "matching", "deciding", "done"]
     assert lines[3]["label"] == "Matching Hip-Hop"
     result = lines[-1]["result"]
+    assert result["decided_by"] == {"kind": "rules", "why": "AI turned off (SONOSCOPE_AI=off)"}
 
     expected = {"result.json", "loop.wav", "mix.wav"} | {f"{s}.wav" for s in STEMS} | {f"loop_{s}.wav" for s in STEMS}
     assert {p.name for p in out.iterdir()} == expected
@@ -272,7 +273,7 @@ def test_cli_json_stages_and_files(clip, tmp_path):
                           capture_output=True, text=True, timeout=120)
     assert proc.returncode == 0, proc.stderr
     lines = [json.loads(line) for line in proc.stdout.strip().splitlines()]
-    assert [line["stage"] for line in lines] == ["beats", "scoring", "matching", "done"]
+    assert [line["stage"] for line in lines] == ["beats", "scoring", "matching", "deciding", "done"]
     rescored = lines[-1]["result"]
     assert rescored["genre"] == "RNB"
     assert json.loads((out / "result.json").read_text())["genre"] == "RNB"
