@@ -95,8 +95,9 @@ def test_suggested_mix(song):
     hiphop = find_loop(song["mix"], song["stems"], "HIP_HOP")["best"]
     assert set(hiphop["mix"]) == set(STEMS)
     assert all(0 <= v <= 1 for v in hiphop["mix"].values())
-    assert hiphop["mix"]["vocals"] == 0 and hiphop["mix"]["drums"] == 1
-    assert hiphop["mix_notes"] and "Vocals muted" in hiphop["mix_notes"][0]
+    # A sample to build on: the producer brings their own drums, so the original ones start muted.
+    assert hiphop["mix"]["vocals"] == 0 and hiphop["mix"]["drums"] == 0 and hiphop["mix"]["bass"] == 1
+    assert hiphop["mix_notes"] and "Vocals and drums muted" in hiphop["mix_notes"][0]
     lofi = find_loop(song["mix"], song["stems"], "LOFI")["best"]
     assert lofi["mix"]["drums"] == 0
     # The synthetic song has no vocals or piano at all: never turn silence up.
@@ -123,21 +124,30 @@ def test_other_tempos(tmp_path, bpm):
 
 # --- Genre weighting ----------------------------------------------------------
 
-def test_genre_changes_the_pick(sectioned):
+@pytest.mark.parametrize("genre", ["HIP_HOP", "RNB", "LOFI", "POP", "ELECTRONIC", "ROCK", "JAZZ", "OTHER"])
+def test_every_genre_picks_a_bed_to_build_on(sectioned, genre):
+    """8 bars of a drum break, then 8 bars of chords + bass: the sample is the music, not the drum break."""
     half = sectioned["offset"] + 8 * sectioned["bar"]
-
-    def middle(genre: str) -> float:
-        b = find_loop(sectioned["mix"], sectioned["stems"], genre)["best"]
-        return (b["start"] + b["end"]) / 2
-
-    assert middle("HIP_HOP") < half, "Hip-Hop should pick the drum section"
-    assert middle("RNB") > half, "R&B should pick the harmonic section"
+    best = find_loop(sectioned["mix"], sectioned["stems"], genre)["best"]
+    assert (best["start"] + best["end"]) / 2 > half
+    assert "BASS" in best["loop_stems"] and "DRUMS" not in best["loop_stems"]
+    assert best["mix"]["drums"] <= 0.4  # the producer adds their own
 
 
-def test_drum_pick_lists_drums_and_explains(sectioned):
+def test_bed_pick_explains(sectioned):
     best = find_loop(sectioned["mix"], sectioned["stems"], "Hip-Hop")["best"]
-    assert "DRUMS" in best["loop_stems"]
-    assert "Hip-Hop" in best["reason"]
+    assert "Hip-Hop" in best["reason"] and "chords" in best["reason"]
+
+
+def test_loopability_gate():
+    from find_loop import is_loopable, loopability
+
+    good = {"seam": 0.8, "bed": 0.5}
+    assert loopability(good) == 1.0 and is_loopable(good)
+    assert loopability({"seam": 0.3, "bed": 0.5}) == 0.0  # jumps at the seam
+    assert loopability({"seam": 0.8, "bed": 0.02}) == 0.0  # vocals or drums alone: nothing to build on
+    assert not is_loopable({"seam": 0.8, "bed": 0.02}) and not is_loopable({"seam": 0.3, "bed": 0.5})
+    assert 0 < loopability({"seam": 0.55, "bed": 0.2}) < 1
 
 
 @pytest.mark.parametrize(
@@ -258,11 +268,11 @@ def test_cli_json_stages_and_files(clip, tmp_path):
     result = lines[-1]["result"]
     assert result["decided_by"] == {"kind": "rules", "why": "AI turned off (SONOSCOPE_AI=off)"}
 
-    expected = {"result.json", "loop.wav", "mix.wav"} | {f"{s}.wav" for s in STEMS} | {f"loop_{s}.wav" for s in STEMS}
+    expected = {"result.json", "loop.wav", "loop_mix.wav", "mix.wav"} | {f"{s}.wav" for s in STEMS} | {f"loop_{s}.wav" for s in STEMS}
     assert {p.name for p in out.iterdir()} == expected
     assert json.loads((out / "result.json").read_text())["best"] == result["best"]
     loop_seconds = result["best"]["end"] - result["best"]["start"]
-    for name in ["loop.wav"] + [f"loop_{s}.wav" for s in STEMS]:
+    for name in ["loop.wav", "loop_mix.wav"] + [f"loop_{s}.wav" for s in STEMS]:
         info = sf.info(str(out / name))
         assert abs(info.frames / info.samplerate - loop_seconds) <= 0.001
         assert info.subtype == "PCM_16"

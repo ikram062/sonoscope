@@ -45,6 +45,8 @@ export default function ProcessingPage() {
   );
   const [now, setNow] = useState(() => Date.now());
   const [startedAt] = useState(() => Date.now());
+  // When the AI step began: it can take up to ~2 min, so the bar keeps creeping meanwhile.
+  const [decidingSince, setDecidingSince] = useState<number | null>(null);
   const jobId = useRef<string | null>(null);
 
   // Start the analysis once, then poll it every second.
@@ -89,7 +91,7 @@ export default function ProcessingPage() {
     { label: "Separating stems", detail: "Vocals, drums, bass, keys" },
     { label: "Mapping repetition", detail: "Tempo, bars and sections that recur" },
     { label: "Measuring loops", detail: "Every 4- and 8-bar section: stems, groove, seams" },
-    { label: `AI picking a ${genre} loop`, detail: "Claude weighs the sections and explains its pick" },
+    { label: `AI picking a ${genre} loop`, detail: "A loopable section to build on, and its mix · up to 2 min" },
   ];
 
   // Separation is ~95% of the work, so it gets most of the bar, paced by an
@@ -97,12 +99,16 @@ export default function ProcessingPage() {
   const stageIndex = STAGE_INDEX[job?.stage ?? "queued"] ?? 0;
   const estimate = estimateAnalysisSeconds(state.duration || 180);
   const elapsed = (now - startedAt) / 1000;
+  if (job?.stage === "deciding" && decidingSince === null) setDecidingSince(now);
+  const deciding = decidingSince === null ? 0 : (now - decidingSince) / 1000;
   const p =
     job?.status === "done"
       ? 100
       : stageIndex === 0
         ? 2 + 78 * Math.min(1, elapsed / estimate)
-        : [0, 82, 86, 90][stageIndex] ?? 96;
+        : stageIndex === 3
+          ? 90 + 9 * (1 - Math.exp(-deciding / 45)) // eases toward 99% over the AI step's ~2 min
+          : ([0, 82, 86][stageIndex] ?? 96);
 
   const smooth = useSpring(4, { stiffness: 60, damping: 20 });
   const width = useTransform(smooth, (v) => `${v}%`);

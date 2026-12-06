@@ -48,7 +48,7 @@ import {
 } from "../../lib/sonoscope";
 import { bouncy, easeOutExpo, fadeUp, press, spring, stagger } from "../../lib/motion";
 import type { AnalysisState } from "../processing/processing";
-import { GENRE_LABEL, getAnalysis, rescoreAnalysis, type AnalyzeJob } from "../../lib/analyze-api";
+import { GENRE_LABEL, aiName, getAnalysis, rescoreAnalysis, type AnalyzeJob } from "../../lib/analyze-api";
 import { STEM_KEYS, type StemKey } from "../../lib/stems-api";
 import { useStemPlayer } from "../../lib/use-stem-player";
 
@@ -134,6 +134,8 @@ export default function ResultPage() {
     };
   }, [live, id]);
   const result = job?.result ?? null;
+  /** "Gemini" or "Claude" when an AI picked this loop. */
+  const ai = aiName(result?.decided_by);
 
   // Real playback: the six stems, looped on the selected region (see useStemPlayer).
   const jobFiles = job?.files ?? null;
@@ -656,7 +658,7 @@ export default function ResultPage() {
                     arrow
                     title={
                       result.decided_by.kind === "ai"
-                        ? `Picked and explained by ${result.decided_by.model}, from the measured stems, beats and sections`
+                        ? `Picked and explained by ${ai} (${result.decided_by.model}), from the measured stems, beats and sections`
                         : `Rule-based pick: ${result.decided_by.why}`
                     }
                   >
@@ -664,7 +666,7 @@ export default function ResultPage() {
                       className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] ${result.decided_by.kind === "ai" ? "bg-orchid/15 text-orchid" : "bg-white/[.06] text-paper/50"}`}
                     >
                       <Bot size={12} />
-                      {result.decided_by.kind === "ai" ? "Chosen by Claude" : "Rule-based"}
+                      {result.decided_by.kind === "ai" ? `Chosen by ${ai}` : "Rule-based"}
                     </span>
                   </Tooltip>
                 )}
@@ -742,7 +744,7 @@ export default function ResultPage() {
                   aria-expanded={showSteps}
                   className="inline-flex items-center gap-1.5 text-xs text-paper/45 transition-colors hover:text-paper/80"
                 >
-                  How Claude decided
+                  How {ai} decided
                   <motion.span animate={{ rotate: showSteps ? 180 : 0 }} transition={spring} className="grid">
                     <ChevronDown size={13} />
                   </motion.span>
@@ -768,7 +770,7 @@ export default function ResultPage() {
             )}
             <div className="relative mt-7 border-t border-white/[.07] pt-6">
               <p className="font-mono text-[10px] uppercase tracking-[.2em] text-paper/35">
-                {rescoring ? "Claude is re-picking…" : "Re-score for a different genre"}
+                {rescoring ? (ai === "AI" ? "Re-picking…" : `${ai} is re-picking…`) : "Re-score for a different genre"}
               </p>
               <div className="mt-3.5 flex flex-wrap gap-1.5">
                 {genres.map((g) => {
@@ -826,7 +828,7 @@ export default function ResultPage() {
             {result?.best.mix_notes?.length ? (
               <div className="mt-4 rounded-2xl bg-white/[.03] px-4 py-3 text-xs leading-5 text-paper/55">
                 <p className="font-medium text-paper/75">
-                  {result.decided_by?.kind === "ai" ? "Mixed by Claude" : "Auto-mixed"} for {genre}
+                  {result.decided_by?.kind === "ai" ? `Mixed by ${ai}` : "Auto-mixed"} for {genre}
                 </p>
                 {result.best.mix_notes.map((n) => (
                   <p key={n}>{n}</p>

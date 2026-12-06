@@ -8,6 +8,7 @@ Writes into --out:
     <stem>.wav                   the six full stems
     mix.wav                      the decoded song (or clip), for --rescore
     loop.wav                     the chosen loop, cut from the mix
+    loop_mix.wav                 the finished sample: the loop's stems at the chosen mix levels
     loop_<stem>.wav              the same loop from each stem
 
 Either everything is written or nothing is. With --json, prints one JSON line
@@ -44,6 +45,8 @@ STAGE_LABEL = {
     "deciding": "AI choosing the loop",
 }
 AI_TIMEOUT_S = 150.0
+MIX_PEAK = 10 ** (-1 / 20)  # loop_mix.wav peaks at -1 dBFS
+MIX_MAX_BOOST = 4.0  # +12 dB at most, so a quiet mix doesn't turn separation bleed up
 
 
 class AnalysisTimeoutError(LoopDetectionError, TimeoutError):
@@ -74,8 +77,35 @@ def _cut(src: Path, dst: Path, start: float, end: float) -> None:
     sf.write(str(dst), np.clip(data, -1.0, 1.0), sr, subtype="PCM_16")
 
 
+def _read_span(src: Path, start: float, end: float) -> tuple[np.ndarray, int]:
+    info = sf.info(str(src))
+    a, b = int(round(start * info.samplerate)), int(round(end * info.samplerate))
+    data, sr = sf.read(str(src), start=a, stop=b, dtype="float32", always_2d=True)
+    return data, sr
+
+
+def _render_mix(stems: dict[str, Path], levels: dict[str, float], start: float, end: float, dst: Path) -> None:
+    """Sum [start, end) of each stem at its mix level (0-1) into one 16-bit sample, peak-normalised.
+
+    The levels are the AI's mix (or the genre default when the rules decided), the
+    same ones the result page starts from, so the file sounds like the page.
+    """
+    parts = [(_read_span(stems[s], start, end), float(levels.get(s, 1.0))) for s in STEM_NAMES]
+    sr = parts[0][0][1]
+    length = min(len(d) for (d, _), _ in parts)
+    channels = max(d.shape[1] for (d, _), _ in parts)
+    total = np.zeros((length, channels), dtype=np.float64)
+    for (data, _), level in parts:
+        if level > 0:
+            total += level * np.broadcast_to(data[:length], (length, channels))  # mono stems fill every channel
+    peak = float(np.max(np.abs(total))) if total.size else 0.0
+    if peak > 0:
+        total *= min(MIX_PEAK / peak, MIX_MAX_BOOST)
+    sf.write(str(dst), np.clip(total, -1.0, 1.0).astype(np.float32), sr, subtype="PCM_16")
+
+
 def _pick_loop(mix: Path, stems: dict[str, str], genre: str, timeout: float, stage) -> dict:
-    """Measure every loop window (find_loop), then let the Claude agent decide and explain.
+    """Measure every loop window (find_loop), then let the AI agent (Gemini or Claude) decide and explain.
 
     The agent gets at most AI_TIMEOUT_S and never fails the analysis: without it
     the rule-based pick stays (result["decided_by"] says which one it is).
@@ -100,11 +130,14 @@ def _write_loop_files(work: Path, out: Path, mix: Path, stems: dict[str, Path], 
     produced: dict[str, Path] = {}
     _cut(mix, work / "loop.wav", best["start"], best["end"])
     produced["loop.wav"] = work / "loop.wav"
+    _render_mix(stems, best.get("mix") or {}, best["start"], best["end"], work / "loop_mix.wav")
+    produced["loop_mix.wav"] = work / "loop_mix.wav"
     for s in STEM_NAMES:
         _cut(stems[s], work / f"loop_{s}.wav", best["start"], best["end"])
         produced[f"loop_{s}.wav"] = work / f"loop_{s}.wav"
     result["files"] = {
         "loop": str(out / "loop.wav"),
+        "loop_mix": str(out / "loop_mix.wav"),
         "mix": str(out / "mix.wav"),
         "stems": {s: str(out / f"{s}.wav") for s in STEM_NAMES},
         "loop_stems": {s: str(out / f"loop_{s}.wav") for s in STEM_NAMES},
@@ -248,9 +281,14 @@ def main(argv: list[str] | None = None) -> int:
     print(f"{result['bpm']} BPM, {result['key']}, genre {result['genre']}")
     print(f"best loop: {best['start']:.2f}s - {best['end']:.2f}s ({best['bars']} bars), score {best['score']}")
     print(f"why: {best['reason']}")
+    if best.get("mix"):
+        levels = ", ".join(f"{s} {round(100 * v)}%" for s, v in best["mix"].items())
+        print(f"mix: {levels}")
+        for note in best.get("mix_notes") or []:
+            print(f"     {note}")
     decided = result.get("decided_by", {})
     print("decided by: " + (f"AI ({decided.get('model')})" if decided.get("kind") == "ai" else f"rules ({decided.get('why')})"))
-    print(f"files in {Path(args.rescore or args.out).resolve()}")
+    print(f"files in {Path(args.rescore or args.out).resolve()} (the finished sample is loop_mix.wav)")
     print(f"runtime {elapsed:.1f}s")
     return 0
 

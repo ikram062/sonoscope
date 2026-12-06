@@ -18,10 +18,27 @@ export type LoopPick = {
   mix_notes?: string[];
 };
 
-/** Who chose the loop: Claude (with the steps it took), or the rule-based fallback (and why). */
+/** The AI that can choose the loop (stems/loop_agent.py). */
+export type AiProvider = "gemini" | "claude";
+
+/** Who chose the loop: an AI model (with the steps it took), or the rule-based fallback (and why). */
 export type DecidedBy =
-  | { kind: "ai"; model: string; steps: string[] }
+  | {
+      kind: "ai";
+      /** Missing in results analysed before Gemini support; those were all Claude. */
+      provider?: AiProvider;
+      /** The exact model, e.g. "gemini-3.8-flash" or "claude-opus-5-5". */
+      model: string;
+      steps: string[];
+    }
   | { kind: "rules"; why: string };
+
+/** "Gemini" or "Claude" for an AI decision; "AI" when there is none. */
+export function aiName(decided: DecidedBy | undefined): string {
+  if (decided?.kind !== "ai") return "AI";
+  const provider = decided.provider ?? (decided.model.startsWith("gemini") ? "gemini" : "claude");
+  return provider === "gemini" ? "Gemini" : "Claude";
+}
 
 export type LoopResult = {
   bpm: number;

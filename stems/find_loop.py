@@ -57,27 +57,51 @@ GENRE_TEMPO = {
 }
 
 # How much each feature (all 0-1, higher = better) matters per genre.
-# A candidate's score is 100 * sum(weight * feature) / sum(weights).
+# A candidate's score is 100 * sum(weight * feature) / sum(weights), times the
+# loopability gate below. Every genre looks for a sample to build a new song on:
+# a musical bed (chords, keys, guitar, bass) that loops cleanly, under which the
+# producer adds their own drums. The genre sets the flavour of that bed.
 WEIGHTS: dict[str, dict[str, float]] = {
-    "HIP_HOP": {"drums_iso": 3, "drums": 1.5, "low_vocals": 2.5, "repetition": 2, "seam": 2, "bass": 1, "steadiness": 1},
-    "RNB": {"harmony": 3, "bass": 1.5, "low_vocals": 1.5, "repetition": 1.5, "seam": 2, "drums": 0.5, "steadiness": 0.5},
-    "LOFI": {"harmony": 2.5, "piano": 1, "seam": 3, "low_vocals": 1.5, "steadiness": 1.5, "repetition": 1, "calm": 1},
-    "POP": {"repetition": 3, "vocals": 1.5, "energy": 1.5, "seam": 1.5, "harmony": 1, "drums": 0.5},
-    "ELECTRONIC": {"tight": 2.5, "steadiness": 2, "repetition": 2, "energy": 1.5, "seam": 1.5, "low_vocals": 1, "drums": 1},
-    "ROCK": {"guitar": 3, "drums": 2, "energy": 1.5, "seam": 1.5, "repetition": 1, "low_vocals": 1},
-    "JAZZ": {"bass": 2.5, "piano": 2, "harmony": 1.5, "seam": 1.5, "low_vocals": 1, "repetition": 0.5, "calm": 0.5},
-    "OTHER": {
-        "drums": 1, "bass": 1, "harmony": 1, "low_vocals": 1, "repetition": 1,
-        "seam": 1, "steadiness": 1, "energy": 1, "tight": 1,
-    },
+    "HIP_HOP": {"harmony": 3, "bass": 2, "seam": 3, "low_vocals": 2.5, "repetition": 2, "steadiness": 1},
+    "RNB": {"harmony": 3, "bass": 1.5, "seam": 2.5, "low_vocals": 2, "repetition": 1.5, "steadiness": 0.5, "calm": 0.5},
+    "LOFI": {"harmony": 3, "piano": 1, "seam": 3, "low_vocals": 2, "steadiness": 1.5, "repetition": 1, "calm": 1},
+    "POP": {"harmony": 2.5, "repetition": 3, "seam": 2.5, "energy": 1.5, "bass": 1, "low_vocals": 1},
+    "ELECTRONIC": {"harmony": 2, "tight": 2, "steadiness": 2, "seam": 2.5, "repetition": 2, "bass": 1.5, "low_vocals": 1.5,
+                   "energy": 1},
+    "ROCK": {"guitar": 3, "bass": 1.5, "seam": 2.5, "energy": 1.5, "repetition": 1, "low_vocals": 1.5},
+    "JAZZ": {"piano": 2, "bass": 2, "harmony": 2, "seam": 2, "low_vocals": 1.5, "repetition": 0.5, "calm": 0.5},
+    "OTHER": {"harmony": 1.5, "bass": 1, "seam": 2, "repetition": 1, "low_vocals": 1, "steadiness": 1, "energy": 0.5},
 }
+
+# Loopability gate. A window must flow back into its own start (seam) and carry
+# music to build on (bed: chords/keys/guitar or bass). Below these it's penalised
+# down to a quarter of its score, so a vocal-only line, a drum break or a
+# transition never wins while a real loop exists.
+LOOP_SEAM = (0.4, 0.65)  # seam: no credit at the first value, full credit at the second
+LOOP_BED = (0.15, 0.35)  # bed: same (separation bleed alone reaches ~0.1)
+LOOP_FLOOR = 0.25
+
+
+def _ramp(x: float, lo_hi: tuple[float, float]) -> float:
+    lo, hi = lo_hi
+    return float(min(1.0, max(0.0, (x - lo) / (hi - lo))))
+
+
+def loopability(features: dict[str, float]) -> float:
+    """0-1: how usable a window is as a loop to build on (1 = loops cleanly and carries music)."""
+    return _ramp(features["seam"], LOOP_SEAM) * _ramp(features["bed"], LOOP_BED)
+
+
+def is_loopable(features: dict[str, float]) -> bool:
+    return features["seam"] >= LOOP_SEAM[0] and features["bed"] >= LOOP_BED[0]
+
 
 # Phrases used to build the explanation, per feature that drove the pick.
 PHRASE = {
     "drums_iso": "a clean, isolated drum pattern",
     "drums": "a solid drum groove",
     "bass": "a strong bass line",
-    "harmony": "rich chords with room for a vocal",
+    "harmony": "rich chords to build on",
     "guitar": "a prominent guitar riff",
     "piano": "warm keys",
     "vocals": "a catchy vocal hook",
@@ -94,24 +118,24 @@ PHRASE = {
 # in that genre usually keeps. Stems that are nearly silent in the loop are
 # muted on top of this, so separation bleed doesn't come along.
 MIX_PROFILE: dict[str, dict[str, float]] = {
-    "HIP_HOP": {"vocals": 0.0, "drums": 1.0, "bass": 1.0, "guitar": 0.9, "piano": 0.7, "other": 0.9},
-    "RNB": {"vocals": 0.0, "drums": 0.6, "bass": 0.9, "guitar": 1.0, "piano": 0.9, "other": 1.0},
+    "HIP_HOP": {"vocals": 0.0, "drums": 0.0, "bass": 1.0, "guitar": 0.9, "piano": 0.7, "other": 0.9},
+    "RNB": {"vocals": 0.0, "drums": 0.0, "bass": 0.9, "guitar": 1.0, "piano": 0.9, "other": 1.0},
     "LOFI": {"vocals": 0.0, "drums": 0.0, "bass": 0.8, "guitar": 1.0, "piano": 1.0, "other": 1.0},
-    "POP": {"vocals": 1.0, "drums": 0.9, "bass": 0.9, "guitar": 0.9, "piano": 0.8, "other": 0.9},
-    "ELECTRONIC": {"vocals": 0.0, "drums": 1.0, "bass": 1.0, "guitar": 0.8, "piano": 0.7, "other": 1.0},
-    "ROCK": {"vocals": 0.0, "drums": 1.0, "bass": 1.0, "guitar": 1.0, "piano": 0.6, "other": 0.8},
-    "JAZZ": {"vocals": 0.0, "drums": 0.7, "bass": 1.0, "guitar": 0.9, "piano": 1.0, "other": 0.9},
-    "OTHER": {"vocals": 1.0, "drums": 1.0, "bass": 1.0, "guitar": 1.0, "piano": 0.8, "other": 1.0},
+    "POP": {"vocals": 0.4, "drums": 0.3, "bass": 0.9, "guitar": 0.9, "piano": 0.8, "other": 0.9},
+    "ELECTRONIC": {"vocals": 0.0, "drums": 0.3, "bass": 1.0, "guitar": 0.8, "piano": 0.7, "other": 1.0},
+    "ROCK": {"vocals": 0.0, "drums": 0.4, "bass": 1.0, "guitar": 1.0, "piano": 0.6, "other": 0.8},
+    "JAZZ": {"vocals": 0.0, "drums": 0.3, "bass": 1.0, "guitar": 0.9, "piano": 1.0, "other": 0.9},
+    "OTHER": {"vocals": 0.0, "drums": 0.3, "bass": 1.0, "guitar": 1.0, "piano": 0.8, "other": 1.0},
 }
 MIX_REASON = {
-    "HIP_HOP": "Vocals muted so the drums and bass are ready to rap over",
-    "RNB": "Vocals muted and drums pulled back to leave room for a singer",
-    "LOFI": "Vocals and drums muted: keep the warm keys, add your own drums",
-    "ELECTRONIC": "Vocals muted for a clean instrumental loop",
-    "ROCK": "Vocals muted to keep the guitar-and-drums groove",
-    "JAZZ": "Vocals muted, keys and bass up front",
-    "POP": "Full mix kept: the vocal hook is the point",
-    "OTHER": "Full mix kept",
+    "HIP_HOP": "Vocals and drums muted: a clean bed of chords and bass for your own drums",
+    "RNB": "Vocals and drums muted: lush chords and bass, room for your drums and a singer",
+    "LOFI": "Vocals and drums muted: keep the warm keys, add your own dusty drums",
+    "ELECTRONIC": "Vocals muted, original drums low under your own: the synths and bass carry it",
+    "ROCK": "Vocals muted, original drums low: the riff and bass lead",
+    "JAZZ": "Vocals muted, original drums low: keys and bass up front",
+    "POP": "Vocal hook kept low as a chop, original drums low under your own",
+    "OTHER": "Vocals muted, original drums low: the music is the sample",
 }
 SILENT_PRESENCE = 0.08  # stems below this presence in the loop are muted (it's mostly bleed)
 
@@ -600,13 +624,16 @@ def find_loop(
             tight = float(seg_on[near[:len(seg_on)]].sum() / (seg_on.sum() + 1e-9)) if len(seg_on) else 0.0
 
             harmony_presence = sorted([presence["guitar"], presence["piano"] * PIANO_TRUST, presence["other"]], reverse=True)
+            harmony = float(np.mean(harmony_presence[:2]))
             features = {
                 "drums": presence["drums"],
                 "drums_iso": min(1.0, share["drums"] / 0.5),
                 "bass": presence["bass"],
                 "guitar": presence["guitar"],
                 "piano": presence["piano"] * PIANO_TRUST,
-                "harmony": float(np.mean(harmony_presence[:2])),
+                "harmony": harmony,
+                # Music to build on (not drums, not vocals): chords/keys/guitar, or a bass line.
+                "bed": max(harmony_presence[0], 0.8 * presence["bass"]),
                 "vocals": presence["vocals"],
                 "low_vocals": 1.0 - min(1.0, share["vocals"] / 0.4),
                 "repetition": repetition,
@@ -650,7 +677,8 @@ def find_loop(
     for c in candidates:
         contrib = {f: w * c["features"][f] for f, w in weights.items()}
         c["contrib"] = contrib
-        c["score"] = 100.0 * sum(contrib.values()) / wsum
+        gate = LOOP_FLOOR + (1 - LOOP_FLOOR) * loopability(c["features"])
+        c["score"] = 100.0 * gate * sum(contrib.values()) / wsum
     candidates.sort(key=lambda c: (c["score"], c["repeats"], c["bars"]), reverse=True)
     picked: list[dict] = []
     for c in candidates:
@@ -687,7 +715,9 @@ def _describe(c: dict, genre: str) -> dict:
     """Public shape of one candidate, with its explanation."""
     f, share = c["features"], c["share"]
     ranked = sorted(c["contrib"].items(), key=lambda kv: kv[1], reverse=True)
-    picks = [k for k, _ in ranked if k not in ("repetition",)][:2]
+    # Lead with the music the producer is getting (chords, bass, ...), then the strongest other trait.
+    music = [k for k, v in ranked if k in ("harmony", "guitar", "piano", "bass") and v > 0][:1]
+    picks = music + [k for k, _ in ranked if k not in ("repetition", *music)][:2 - len(music)]
     traits = " and ".join(PHRASE[k] for k in picks) if picks else "a balanced mix"
     label = GENRE_LABEL[genre]
     if c["repeats"] > 1:
@@ -696,7 +726,7 @@ def _describe(c: dict, genre: str) -> dict:
         reason = f"This section has {traits}, a strong {label} pick."
 
     reasons = []
-    reasons.append("Starts on a downbeat, no click at the seam" if f["seam"] >= 0.7 else "Starts on a downbeat")
+    reasons.append("Loops cleanly: no jump at the seam" if f["seam"] >= 0.7 else "Starts on a downbeat")
     if c["repeats"] > 1:
         reasons.append(f"Repeats {c['repeats']} times in the song")
     if share["vocals"] < 0.1:
