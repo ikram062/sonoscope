@@ -9,9 +9,12 @@ import { PYTHON, acquireHeavyJob, isPythonReady as scriptReady, pythonScript, re
 // Jobs live in memory and their files in the OS temp dir; both are dropped
 // on DELETE, after JOB_TTL_MS, or when the server restarts.
 
-const SCRIPT = pythonScript('separate.py')
-// One folder per port, so a second server (e.g. a test instance) never wipes this one's jobs.
-const WORK_ROOT = path.join(os.tmpdir(), `sonoscope-stems-${process.env.PORT ?? '3000'}`)
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
+const SCRIPT = path.join(repoRoot, 'stems', 'separate.py')
+const PYTHON = process.env.STEMS_PYTHON ?? process.platform === 'win32'
+    ? path.join(repoRoot, 'stems', '.venv', 'Scripts', 'python.exe')
+    : path.join(repoRoot, 'stems', '.venv', 'bin', 'python')
+const WORK_ROOT = path.join(os.tmpdir(), 'sonoscope-stems')
 const JOB_TTL_MS = 60 * 60 * 1000
 
 export const STEM_NAMES = ['vocals', 'drums', 'bass', 'guitar', 'piano', 'other'] as const
@@ -160,7 +163,9 @@ export async function deleteJob(id: string) {
   jobs.delete(id)
   clearTimeout(job.expiry)
   // separate.py kills Demucs and removes its temp files on SIGTERM.
-  job.proc?.kill('SIGTERM')
+  // Windows has no SIGTERM: kill the whole tree (python + Demucs); rm below clears the files.
+  if (job.proc?.pid && process.platform === 'win32') spawn('taskkill', ['/pid', String(job.proc.pid), '/t', '/f'])
+  else job.proc?.kill('SIGTERM')
   await rm(job.dir, { recursive: true, force: true })
   return true
 }
