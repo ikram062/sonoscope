@@ -19,11 +19,11 @@ import {
   Zap,
 } from "lucide-react";
 import { Waveform } from "../../components/waveform";
-import { SpotlightCard } from "../../components/fx/spotlight-card";
 import { ActionBar, Eyebrow, PlayButton, Serif } from "../../components/ui";
 import { btn } from "../../lib/styles";
 import { alpha, formatBytes, formatTime, genreColor, genres } from "../../lib/sonoscope";
-import { bouncy, easeOutExpo, fadeUp, press, spring, stagger } from "../../lib/motion";
+import { fadeUp, press, stagger } from "../../lib/motion";
+import { usePreferences } from "../../lib/preferences";
 
 const genreMeta: Record<string, { hint: string; icon: typeof Drum }> = {
   "Hip-Hop": { hint: "Drum breaks & chops", icon: Drum },
@@ -38,118 +38,87 @@ const MAX_BYTES = 100 * 1024 * 1024;
 const AUDIO_EXT = /\.(wav|mp3|aiff?|flac|m4a|ogg)$/i;
 const BAR_COUNT = 120;
 
-function StepHeading({ n, title, done }: { n: number; title: string; done: boolean }) {
+function StepHeading({ n, title, hint, done }: { n: number; title: string; hint: string; done: boolean }) {
   return (
-    <div className="mb-5 flex items-center gap-3">
-      <motion.span
-        animate={{
-          background: done
-            ? "linear-gradient(135deg, #8ef0c9, #9fb4ff)"
-            : "linear-gradient(135deg, rgba(255,255,255,.05), rgba(255,255,255,.05))",
-          color: done ? "#0a0a0f" : "rgba(244,241,234,.55)",
-        }}
-        className="grid size-8 shrink-0 place-items-center overflow-hidden rounded-full border border-white/10 font-mono text-xs"
+    <div className="mb-5 flex items-start gap-3.5">
+      <span
+        className={`mt-0.5 grid size-7 shrink-0 place-items-center rounded-full border font-mono text-[11px] transition-colors ${done ? "border-mint/40 bg-mint/10 text-mint" : "border-white/[.12] text-paper/50"}`}
       >
-        <AnimatePresence mode="wait" initial={false}>
-          <motion.span
-            key={done ? "done" : "n"}
-            initial={{ scale: 0, rotate: -120 }}
-            animate={{ scale: 1, rotate: 0 }}
-            exit={{ scale: 0, rotate: 120 }}
-            transition={bouncy}
-          >
-            {done ? <Check size={14} strokeWidth={3} /> : `0${n}`}
-          </motion.span>
-        </AnimatePresence>
-      </motion.span>
-      <h2 className="text-lg font-medium tracking-[-.02em]">{title}</h2>
+        {done ? <Check size={13} strokeWidth={2.5} /> : n}
+      </span>
+      <div>
+        <h2 className="text-base font-medium tracking-[-.01em]">{title}</h2>
+        <p className="mt-0.5 text-sm text-paper/45">{hint}</p>
+      </div>
     </div>
   );
 }
 
-function Stepper({ items }: { items: { label: string; value: ReactNode; id: string; done: boolean }[] }) {
+function SummaryRow({ label, done, children }: { label: string; done: boolean; children: ReactNode }) {
   return (
-    <ol className="relative mt-10 space-y-6 pl-8">
-      <span aria-hidden className="absolute bottom-3 left-[7px] top-3 w-px bg-white/10" />
-      {items.map((it, i) => (
-        <li key={it.label} className="relative">
-          <motion.span
-            aria-hidden
-            animate={{
-              scale: it.done ? 1 : 0.7,
-              backgroundColor: it.done ? "#8ef0c9" : "#15151c",
-              boxShadow: it.done ? "0 0 16px rgba(142,240,201,.6)" : "0 0 0 rgba(0,0,0,0)",
-            }}
-            transition={{ ...spring, delay: i * 0.05 }}
-            className="absolute -left-8 top-1 size-[15px] rounded-full border border-white/15"
-          />
-          <p className="font-mono text-[10px] uppercase tracking-[.2em] text-paper/35">{it.label}</p>
-          <div className="mt-1 min-h-6 truncate text-sm text-paper/80">
-            <AnimatePresence mode="wait" initial={false}>
-              <motion.div
-                key={it.id}
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -8 }}
-                transition={{ duration: 0.2 }}
-                className="truncate"
-              >
-                {it.value}
-              </motion.div>
-            </AnimatePresence>
-          </div>
-        </li>
-      ))}
-    </ol>
+    <div className="flex items-center gap-3 py-3.5">
+      <span
+        aria-hidden
+        className={`size-1.5 shrink-0 rounded-full transition-colors ${done ? "bg-mint" : "bg-white/15"}`}
+      />
+      <span className="w-24 shrink-0 text-sm text-paper/45">{label}</span>
+      <span className="min-w-0 flex-1 truncate text-right text-sm text-paper/85">{children}</span>
+    </div>
+  );
+}
+
+function Summary({ genre, file, ready }: { genre: string; file: File | null; ready: boolean }) {
+  return (
+    <div className="glass rounded-2xl p-5">
+      <p className="label-mono">Summary</p>
+      <div className="mt-2 divide-y divide-white/[.06]">
+        <SummaryRow label="Genre" done>
+          <span className="inline-flex items-center gap-2">
+            <span className="size-2 rounded-full" style={{ background: genreColor[genre] }} />
+            {genre}
+          </span>
+        </SummaryRow>
+        <SummaryRow label="Track" done={!!file}>
+          {file ? file.name : <span className="text-paper/30">None yet</span>}
+        </SummaryRow>
+        <SummaryRow label="Status" done={ready}>
+          {ready ? "Ready to analyze" : <span className="text-paper/30">Waiting for a track</span>}
+        </SummaryRow>
+      </div>
+      <div className="mt-4 border-t border-white/[.06] pt-4">
+        <p className="label-mono">You'll get</p>
+        <ul className="mt-3 space-y-2.5 text-sm text-paper/60">
+          {["Six separated stems", "The strongest 4- or 8-bar loop", "Tempo, key and a starting mix"].map((t) => (
+            <li key={t} className="flex items-center gap-2.5">
+              <Check size={14} className="shrink-0 text-mint" />
+              {t}
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
   );
 }
 
 function LoadingWave() {
   return (
-    <div className="glass flex h-[88px] items-center gap-[3px] rounded-[22px] px-4">
+    <div className="flex h-[88px] items-center gap-[3px] rounded-xl border border-white/[.06] bg-white/[.02] px-4">
       {Array.from({ length: 48 }, (_, i) => (
         <motion.span
           key={i}
-          className="w-full rounded-full bg-spectrum"
-          style={{ backgroundSize: "4800% 100%", backgroundPosition: `${(i / 47) * 100}% 0` }}
-          animate={{ height: ["12%", `${30 + ((i * 37) % 50)}%`, "12%"], opacity: [0.35, 0.9, 0.35] }}
-          transition={{ duration: 1, repeat: Infinity, ease: "easeInOut", delay: i * 0.025 }}
+          className="w-full rounded-full bg-paper/30"
+          animate={{ height: ["12%", `${30 + ((i * 37) % 50)}%`, "12%"] }}
+          transition={{ duration: 1.1, repeat: Infinity, ease: "easeInOut", delay: i * 0.025 }}
         />
       ))}
     </div>
   );
 }
 
-/** Rounded dashed outline drawn in SVG so the dashes can march while dragging. */
-function MarchingBorder({ active, error }: { active: boolean; error: boolean }) {
-  return (
-    <svg aria-hidden className="pointer-events-none absolute inset-0 size-full">
-      <defs>
-        <linearGradient id="drop-edge" x1="0" y1="0" x2="1" y2="1">
-          <stop stopColor="#8ef0c9" />
-          <stop offset=".5" stopColor="#9fb4ff" />
-          <stop offset="1" stopColor="#e6a8ff" />
-        </linearGradient>
-      </defs>
-      <motion.rect
-        x="1"
-        y="1"
-        rx="27"
-        style={{ width: "calc(100% - 2px)", height: "calc(100% - 2px)" }}
-        fill="none"
-        strokeWidth={active ? 2 : 1.5}
-        strokeDasharray="8 10"
-        stroke={error ? "rgba(255,138,138,.5)" : active ? "url(#drop-edge)" : "rgba(255,255,255,.16)"}
-        animate={{ strokeDashoffset: active ? [0, -36] : 0 }}
-        transition={active ? { duration: 0.6, repeat: Infinity, ease: "linear" } : { duration: 0 }}
-      />
-    </svg>
-  );
-}
-
 export default function UploadPage() {
   const navigate = useNavigate();
-  const [genre, setGenre] = useState("Hip-Hop");
+  const { prefs } = usePreferences();
+  const [genre, setGenre] = useState(prefs.defaultGenre);
   const [file, setFile] = useState<File | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [drag, setDrag] = useState(false);
@@ -186,7 +155,7 @@ export default function UploadPage() {
   const fail = (msg: string) => {
     setError(msg);
     if (dropScope.current)
-      animateDrop(dropScope.current, { x: [0, -12, 10, -8, 6, -3, 0] }, { duration: 0.5 });
+      animateDrop(dropScope.current, { x: [0, -6, 5, -3, 0] }, { duration: 0.35 });
   };
 
   const selectFile = (f?: File) => {
@@ -249,258 +218,188 @@ export default function UploadPage() {
 
   return (
     <>
-      <section className="mx-auto grid max-w-6xl gap-12 px-5 pb-44 pt-10 sm:px-8 sm:pt-14 lg:grid-cols-[.8fr_1.2fr] lg:gap-16">
-        {/* Left: intro + live summary */}
-        <motion.div variants={stagger(0.08, 0.05)} className="lg:sticky lg:top-32 lg:self-start">
+      <section className="container-page pb-40 pt-10 sm:pt-14">
+        <motion.div variants={stagger(0.06)} className="max-w-2xl">
           <motion.div variants={fadeUp}>
             <Eyebrow>New analysis</Eyebrow>
           </motion.div>
           <motion.h1
             variants={fadeUp}
-            className="mt-5 text-5xl font-semibold leading-[.95] tracking-[-.06em] sm:text-6xl"
+            className="mt-4 text-4xl font-medium leading-[1.02] tracking-[-.035em] sm:text-5xl"
           >
-            What are you <Serif spectrum>making?</Serif>
+            What are you <Serif>making?</Serif>
           </motion.h1>
-          <motion.p variants={fadeUp} className="mt-5 max-w-sm leading-7 text-paper/50">
-            Pick a direction so Sonoscope knows what to listen for, then drop in your track.
+          <motion.p variants={fadeUp} className="mt-4 max-w-lg leading-7 text-paper/55">
+            Pick a direction so Sonoscope knows what to listen for, then add your track.
           </motion.p>
-          <motion.div variants={fadeUp} className="hidden lg:block">
-            <Stepper
-              items={[
-                {
-                  label: "Listening for",
-                  id: genre,
-                  done: true,
-                  value: (
-                    <span className="flex items-center gap-2">
-                      <span className="size-2 rounded-full" style={{ background: accent }} />
-                      {genre}
-                    </span>
-                  ),
-                },
-                {
-                  label: "Track",
-                  id: file?.name ?? "",
-                  done: !!file,
-                  value: file ? file.name : <span className="text-paper/30">Waiting for a file…</span>,
-                },
-                {
-                  label: "Analysis",
-                  id: String(ready),
-                  done: ready,
-                  value: ready ? "Ready when you are" : <span className="text-paper/30">Not started</span>,
-                },
-              ]}
-            />
-          </motion.div>
         </motion.div>
 
-        {/* Right: the two steps */}
-        <motion.div variants={stagger(0.15, 0.2)} className="space-y-14">
-          <motion.div variants={fadeUp}>
-            <StepHeading n={1} title="Choose a genre" done={!!genre} />
-            <motion.div
-              role="radiogroup"
-              aria-label="Genre"
-              variants={stagger(0.05, 0.1)}
-              className="grid grid-cols-2 gap-3 sm:grid-cols-3"
-            >
-              {genres.map((g) => {
-                const { hint, icon: Icon } = genreMeta[g];
-                const on = genre === g;
-                const c = genreColor[g];
-                return (
-                  <motion.div
-                    key={g}
-                    variants={{
-                      hidden: { opacity: 0, y: 20, scale: 0.94 },
-                      show: { opacity: 1, y: 0, scale: 1, transition: spring },
-                    }}
-                  >
-                    <SpotlightCard
-                      tilt={8}
-                      glow={alpha(c, 0.16)}
-                      className="h-full rounded-[22px]"
+        <div className="mt-12 grid gap-10 lg:grid-cols-[minmax(0,1fr)_340px] lg:gap-12">
+          <motion.div variants={stagger(0.1, 0.1)} className="space-y-12">
+            <motion.div variants={fadeUp}>
+              <StepHeading n={1} title="Choose a genre" hint="Shapes which parts of the track get priority." done />
+              <div role="radiogroup" aria-label="Genre" className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                {genres.map((g) => {
+                  const { hint, icon: Icon } = genreMeta[g];
+                  const on = genre === g;
+                  const c = genreColor[g];
+                  return (
+                    <motion.button
+                      key={g}
+                      {...press}
+                      type="button"
+                      role="radio"
+                      aria-checked={on}
+                      onClick={() => setGenre(g)}
+                      className={`relative flex h-full w-full flex-col items-start rounded-xl border p-4 text-left transition-colors sm:p-5 ${on ? "" : "border-white/[.08] bg-white/[.02] hover:border-white/[.16] hover:bg-white/[.04]"}`}
+                      style={on ? { borderColor: alpha(c, 0.55), background: alpha(c, 0.06) } : undefined}
                     >
-                      <motion.button
-                        type="button"
-                        role="radio"
-                        aria-checked={on}
-                        onClick={() => setGenre(g)}
-                        whileTap={{ scale: 0.96 }}
-                        className={`relative flex h-full w-full flex-col items-start rounded-[22px] border p-4 text-left transition-colors sm:p-5 ${on ? "border-transparent" : "border-white/[.08] bg-white/[.02] hover:border-white/15"}`}
-                        style={on ? { background: `linear-gradient(160deg, ${alpha(c, 0.16)}, ${alpha(c, 0.03)})` } : undefined}
+                      <span
+                        className="grid size-9 place-items-center rounded-lg transition-colors"
+                        style={{
+                          background: on ? alpha(c, 0.16) : "rgba(255,255,255,.05)",
+                          color: on ? c : "rgba(244,241,234,.55)",
+                        }}
                       >
-                        {on && (
-                          <motion.span
-                            layoutId="genre-ring"
-                            transition={spring}
-                            className="absolute inset-0 rounded-[22px] border"
-                            style={{ borderColor: alpha(c, 0.8), boxShadow: `0 0 0 4px ${alpha(c, 0.12)}, 0 18px 40px -16px ${alpha(c, 0.6)}` }}
-                          />
-                        )}
-                        <motion.span
-                          animate={{
-                            backgroundColor: on ? c : "rgba(255,255,255,.05)",
-                            color: on ? "#0a0a0f" : "rgba(244,241,234,.55)",
-                            rotate: on ? [0, -12, 0] : 0,
-                          }}
-                          transition={bouncy}
-                          className="relative grid size-10 place-items-center rounded-xl"
+                        <Icon size={17} />
+                      </span>
+                      <span className="mt-5 text-[15px] font-medium tracking-[-.01em]">{g}</span>
+                      <span className="mt-0.5 text-xs text-paper/45">{hint}</span>
+                      {on && (
+                        <span
+                          className="absolute right-3.5 top-3.5 grid size-5 place-items-center rounded-full text-on-accent"
+                          style={{ background: c }}
                         >
-                          <Icon size={18} />
-                        </motion.span>
-                        <span className="relative mt-6 font-medium tracking-[-.01em]">{g}</span>
-                        <span className="relative mt-0.5 text-xs text-paper/40">{hint}</span>
-                        <AnimatePresence>
-                          {on && (
-                            <motion.span
-                              initial={{ scale: 0, rotate: -90 }}
-                              animate={{ scale: 1, rotate: 0 }}
-                              exit={{ scale: 0, rotate: 90 }}
-                              transition={bouncy}
-                              className="absolute right-3.5 top-3.5 grid size-5 place-items-center rounded-full text-on-accent"
-                              style={{ background: c }}
-                            >
-                              <Check size={12} strokeWidth={3} />
-                            </motion.span>
-                          )}
-                        </AnimatePresence>
-                      </motion.button>
-                    </SpotlightCard>
-                  </motion.div>
-                );
-              })}
-            </motion.div>
-          </motion.div>
-
-          <motion.div variants={fadeUp}>
-            <StepHeading n={2} title="Add your track" done={!!file} />
-            <input
-              ref={input}
-              type="file"
-              accept="audio/*,.wav,.mp3,.aif,.aiff,.flac,.m4a"
-              className="sr-only"
-              onChange={(e) => selectFile(e.target.files?.[0])}
-            />
-            <AnimatePresence mode="wait" initial={false}>
-              {file ? (
-                <motion.div
-                  key="file"
-                  initial={{ opacity: 0, scale: 0.95, y: 12 }}
-                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.95, y: -8 }}
-                  transition={spring}
-                  className="glass rounded-[28px] bg-ink-2/50 p-4 sm:p-5"
-                >
-                  <div className="flex items-center gap-3.5">
-                    <PlayButton
-                      playing={playing}
-                      onClick={togglePlay}
-                      disabled={!url}
-                      label={playing ? "Pause preview" : "Play preview"}
-                      size={46}
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate font-medium text-paper/90">{file.name}</p>
-                      <p className="mt-1 flex items-center gap-2 font-mono text-[11px] text-paper/35">
-                        <span className="uppercase">{file.name.split(".").pop()}</span>
-                        <span>·</span>
-                        <span>{formatBytes(file.size)}</span>
-                        {duration > 0 && (
-                          <>
-                            <span>·</span>
-                            <span>
-                              {playing || pos > 0 ? `${formatTime((pos / 100) * duration)} / ` : ""}
-                              {formatTime(duration)}
-                            </span>
-                          </>
-                        )}
-                      </p>
-                    </div>
-                    <Tooltip title="Replace file">
-                      <motion.button
-                        {...press}
-                        type="button"
-                        onClick={() => input.current?.click()}
-                        aria-label="Replace file"
-                        className="grid size-10 place-items-center rounded-full text-paper/45 transition-colors hover:bg-white/[.06] hover:text-paper"
-                      >
-                        <RefreshCw size={15} />
-                      </motion.button>
-                    </Tooltip>
-                    <Tooltip title="Remove">
-                      <motion.button
-                        whileHover={{ rotate: 90, scale: 1.1 }}
-                        whileTap={{ scale: 0.85 }}
-                        transition={spring}
-                        type="button"
-                        onClick={reset}
-                        aria-label="Remove file"
-                        className="grid size-10 place-items-center rounded-full text-paper/45 transition-colors hover:bg-white/[.06] hover:text-paper"
-                      >
-                        <X size={16} />
-                      </motion.button>
-                    </Tooltip>
-                  </div>
-                  <div className="mt-4">
-                    <AnimatePresence mode="wait">
-                      {decoding ? (
-                        <motion.div key="loading" exit={{ opacity: 0, scale: 0.98 }} transition={{ duration: 0.2 }}>
-                          <LoadingWave />
-                        </motion.div>
-                      ) : bars ? (
-                        <motion.div key="wave" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
-                          <Waveform
-                            compact
-                            bars={bars}
-                            start={0}
-                            end={100}
-                            duration={duration}
-                            playhead={playing || pos > 0 ? head : null}
-                            onSeek={seek}
-                          />
-                        </motion.div>
-                      ) : (
-                        <motion.p
-                          key="none"
-                          initial={{ opacity: 0, y: 6 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          className="rounded-2xl bg-white/[.03] px-4 py-3 text-xs text-paper/45"
-                        >
-                          We couldn't preview this format in your browser, but Sonoscope can still analyze it.
-                        </motion.p>
+                          <Check size={12} strokeWidth={3} />
+                        </span>
                       )}
-                    </AnimatePresence>
-                  </div>
-                  {url && (
-                    <audio
-                      ref={audio}
-                      src={url}
-                      onPlay={() => setPlaying(true)}
-                      onPause={() => setPlaying(false)}
-                      onEnded={() => {
-                        setPlaying(false);
-                        setPos(0);
-    head.set(0);
-                      }}
-                      onTimeUpdate={(e) => {
-                        const a = e.currentTarget;
-                        if (a.duration) setPos((a.currentTime / a.duration) * 100);
-                      }}
-                    />
-                  )}
-                </motion.div>
-              ) : (
-                <motion.div
-                  key="drop"
-                  initial={{ opacity: 0, scale: 0.97 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.97 }}
-                  transition={spring}
-                >
+                    </motion.button>
+                  );
+                })}
+              </div>
+            </motion.div>
+
+            <motion.div variants={fadeUp}>
+              <StepHeading n={2} title="Add your track" hint="A full song works best. Nothing is shared." done={!!file} />
+              <input
+                ref={input}
+                type="file"
+                accept="audio/*,.wav,.mp3,.aif,.aiff,.flac,.m4a"
+                className="sr-only"
+                onChange={(e) => selectFile(e.target.files?.[0])}
+              />
+              <AnimatePresence mode="wait" initial={false}>
+                {file ? (
                   <motion.div
+                    key="file"
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 0.2 }}
+                    className="glass rounded-2xl p-4 sm:p-5"
+                  >
+                    <div className="flex items-center gap-3.5">
+                      <PlayButton
+                        playing={playing}
+                        onClick={togglePlay}
+                        disabled={!url}
+                        label={playing ? "Pause preview" : "Play preview"}
+                        size={44}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-medium text-paper/90">{file.name}</p>
+                        <p className="mt-1 flex items-center gap-2 font-mono text-[11px] text-paper/40">
+                          <span className="uppercase">{file.name.split(".").pop()}</span>
+                          <span>·</span>
+                          <span>{formatBytes(file.size)}</span>
+                          {duration > 0 && (
+                            <>
+                              <span>·</span>
+                              <span>
+                                {playing || pos > 0 ? `${formatTime((pos / 100) * duration)} / ` : ""}
+                                {formatTime(duration)}
+                              </span>
+                            </>
+                          )}
+                        </p>
+                      </div>
+                      <Tooltip title="Replace file">
+                        <button
+                          type="button"
+                          onClick={() => input.current?.click()}
+                          aria-label="Replace file"
+                          className="grid size-9 place-items-center rounded-lg text-paper/45 transition-colors hover:bg-white/[.06] hover:text-paper"
+                        >
+                          <RefreshCw size={15} />
+                        </button>
+                      </Tooltip>
+                      <Tooltip title="Remove">
+                        <button
+                          type="button"
+                          onClick={reset}
+                          aria-label="Remove file"
+                          className="grid size-9 place-items-center rounded-lg text-paper/45 transition-colors hover:bg-white/[.06] hover:text-paper"
+                        >
+                          <X size={16} />
+                        </button>
+                      </Tooltip>
+                    </div>
+                    <div className="mt-4">
+                      <AnimatePresence mode="wait">
+                        {decoding ? (
+                          <motion.div key="loading" exit={{ opacity: 0 }} transition={{ duration: 0.15 }}>
+                            <LoadingWave />
+                          </motion.div>
+                        ) : bars ? (
+                          <motion.div key="wave" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
+                            <Waveform
+                              compact
+                              bars={bars}
+                              start={0}
+                              end={100}
+                              duration={duration}
+                              playhead={playing || pos > 0 ? head : null}
+                              onSeek={seek}
+                            />
+                          </motion.div>
+                        ) : (
+                          <motion.p
+                            key="none"
+                            initial={{ opacity: 0 }}
+                            animate={{ opacity: 1 }}
+                            className="rounded-xl bg-white/[.03] px-4 py-3 text-xs text-paper/50"
+                          >
+                            We couldn't preview this format in your browser, but Sonoscope can still analyze it.
+                          </motion.p>
+                        )}
+                      </AnimatePresence>
+                    </div>
+                    {url && (
+                      <audio
+                        ref={audio}
+                        src={url}
+                        onPlay={() => setPlaying(true)}
+                        onPause={() => setPlaying(false)}
+                        onEnded={() => {
+                          setPlaying(false);
+                          setPos(0);
+                          head.set(0);
+                        }}
+                        onTimeUpdate={(e) => {
+                          const a = e.currentTarget;
+                          if (a.duration) setPos((a.currentTime / a.duration) * 100);
+                        }}
+                      />
+                    )}
+                  </motion.div>
+                ) : (
+                  <motion.div
+                    key="drop"
                     ref={dropScope}
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 0.2 }}
                     role="button"
                     tabIndex={0}
                     aria-label="Upload an audio file"
@@ -521,132 +420,63 @@ export default function UploadPage() {
                       selectFile(e.dataTransfer.files[0]);
                     }}
                     onClick={() => input.current?.click()}
-                    animate={{ scale: drag ? 1.02 : 1 }}
-                    whileHover="hover"
-                    whileTap={{ scale: 0.99 }}
-                    transition={spring}
-                    className={`group relative cursor-pointer overflow-hidden rounded-[28px] px-6 py-16 text-center transition-colors duration-500 sm:py-20 ${drag ? "bg-iris/[.07]" : error ? "bg-danger/[.04]" : "bg-white/[.015] hover:bg-white/[.035]"}`}
+                    className={`group cursor-pointer rounded-2xl border border-dashed px-6 py-14 text-center transition-colors duration-200 sm:py-16 ${drag ? "border-mint/60 bg-mint/[.04]" : error ? "border-danger/40 bg-danger/[.03]" : "border-white/[.16] bg-white/[.015] hover:border-white/[.28] hover:bg-white/[.03]"}`}
                   >
-                    <MarchingBorder active={drag} error={!!error && !drag} />
-                    <AnimatePresence>
-                      {drag && (
-                        <motion.div
-                          aria-hidden
-                          initial={{ opacity: 0, scale: 0.4 }}
-                          animate={{ opacity: 1, scale: 1.4 }}
-                          exit={{ opacity: 0 }}
-                          transition={{ duration: 0.7, ease: easeOutExpo }}
-                          className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(159,180,255,.22),transparent_60%)]"
-                        />
+                    <span
+                      className={`mx-auto grid size-12 place-items-center rounded-xl border transition-colors ${drag ? "border-mint/40 bg-mint/10 text-mint" : "border-white/[.1] bg-white/[.04] text-paper/65 group-hover:text-paper"}`}
+                    >
+                      <Upload size={20} />
+                    </span>
+                    <p className="mt-5 text-base font-medium text-paper/90">
+                      {drag ? "Release to add your track" : (
+                        <>
+                          Drop your track here, or <span className="underline decoration-white/30 underline-offset-4">browse files</span>
+                        </>
                       )}
-                    </AnimatePresence>
-                    <div className="relative mx-auto grid size-20 place-items-center">
-                      {[0, 1, 2].map((i) => (
-                        <motion.span
-                          key={i}
-                          aria-hidden
-                          className="absolute inset-0 rounded-full border border-white/15"
-                          animate={{ scale: [1, drag ? 2.4 : 1.9], opacity: [0.5, 0] }}
-                          transition={{ duration: drag ? 1.2 : 2.6, repeat: Infinity, delay: i * (drag ? 0.4 : 0.85), ease: "easeOut" }}
-                        />
-                      ))}
-                      <motion.span
-                        variants={{ hover: { y: -4, rotate: -6 } }}
-                        animate={drag ? { y: [0, -8, 0], scale: 1.1 } : { y: 0, scale: 1 }}
-                        transition={drag ? { y: { duration: 0.6, repeat: Infinity }, scale: spring } : spring}
-                        className={`relative grid size-16 place-items-center rounded-2xl transition-colors duration-300 ${drag ? "bg-spectrum text-on-accent" : "glass text-paper/70 group-hover:text-paper"}`}
-                      >
-                        <Upload size={24} />
-                      </motion.span>
-                    </div>
-                    <AnimatePresence mode="wait" initial={false}>
-                      <motion.p
-                        key={String(drag)}
-                        initial={{ opacity: 0, y: 6 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, y: -6 }}
-                        transition={{ duration: 0.15 }}
-                        className="relative mt-7 text-xl font-medium tracking-[-.02em] text-paper/85"
-                      >
-                        {drag ? (
-                          <>
-                            Let it <Serif spectrum>go.</Serif>
-                          </>
-                        ) : (
-                          <>
-                            Drop your track here, or{" "}
-                            <span className="text-spectrum underline decoration-white/20 underline-offset-[6px]">
-                              browse
-                            </span>
-                          </>
-                        )}
-                      </motion.p>
-                    </AnimatePresence>
-                    <p className="relative mt-3 font-mono text-[11px] uppercase tracking-[.18em] text-paper/30">
-                      WAV · MP3 · AIFF · FLAC — up to 100 MB
                     </p>
+                    <p className="mt-2 text-sm text-paper/40">WAV, MP3, AIFF or FLAC, up to 100 MB</p>
                   </motion.div>
-                </motion.div>
-              )}
-            </AnimatePresence>
-            <AnimatePresence>
-              {error && (
-                <motion.p
-                  role="alert"
-                  initial={{ opacity: 0, height: 0, marginTop: 0 }}
-                  animate={{ opacity: 1, height: "auto", marginTop: 14 }}
-                  exit={{ opacity: 0, height: 0, marginTop: 0 }}
-                  transition={spring}
-                  className="flex items-center gap-2 overflow-hidden text-sm text-danger"
-                >
-                  <CircleAlert size={15} /> {error}
-                </motion.p>
-              )}
-            </AnimatePresence>
+                )}
+              </AnimatePresence>
+              <AnimatePresence>
+                {error && (
+                  <motion.p
+                    role="alert"
+                    initial={{ opacity: 0, height: 0, marginTop: 0 }}
+                    animate={{ opacity: 1, height: "auto", marginTop: 12 }}
+                    exit={{ opacity: 0, height: 0, marginTop: 0 }}
+                    transition={{ duration: 0.2 }}
+                    className="flex items-center gap-2 overflow-hidden text-sm text-danger"
+                  >
+                    <CircleAlert size={15} /> {error}
+                  </motion.p>
+                )}
+              </AnimatePresence>
+            </motion.div>
           </motion.div>
-        </motion.div>
+
+          <motion.aside variants={fadeUp} className="hidden lg:sticky lg:top-24 lg:block lg:self-start">
+            <Summary genre={genre} file={file} ready={ready} />
+          </motion.aside>
+        </div>
       </section>
 
       <ActionBar>
-        <div className="flex items-center gap-4 p-2.5 pl-3 sm:pl-4">
+        <div className="flex h-[72px] items-center gap-4">
           <div className="hidden min-w-0 flex-1 items-center gap-3 sm:flex">
-            <motion.span
-              animate={{
-                backgroundColor: file ? alpha(accent, 0.15) : "rgba(255,255,255,.05)",
+            <span
+              className="grid size-9 shrink-0 place-items-center rounded-lg transition-colors"
+              style={{
+                background: file ? alpha(accent, 0.14) : "rgba(255,255,255,.05)",
                 color: file ? accent : "rgba(244,241,234,.45)",
               }}
-              className="grid size-10 shrink-0 place-items-center rounded-2xl"
             >
-              <FileAudio size={17} />
-            </motion.span>
-            <div className="min-w-0 overflow-hidden text-xs">
-              <AnimatePresence mode="wait" initial={false}>
-                <motion.p
-                  key={file?.name ?? "none"}
-                  initial={{ y: 12, opacity: 0 }}
-                  animate={{ y: 0, opacity: 1 }}
-                  exit={{ y: -12, opacity: 0 }}
-                  transition={{ duration: 0.2 }}
-                  className="truncate text-sm text-paper/85"
-                >
-                  {file ? file.name : "No track selected"}
-                </motion.p>
-              </AnimatePresence>
-              <p className="mt-0.5 flex items-center gap-1.5 text-paper/40">
-                Listening for
-                <AnimatePresence mode="wait" initial={false}>
-                  <motion.span
-                    key={genre}
-                    initial={{ y: 8, opacity: 0 }}
-                    animate={{ y: 0, opacity: 1 }}
-                    exit={{ y: -8, opacity: 0 }}
-                    transition={{ duration: 0.15 }}
-                    className="inline-block font-medium"
-                    style={{ color: accent }}
-                  >
-                    {genre}
-                  </motion.span>
-                </AnimatePresence>
+              <FileAudio size={16} />
+            </span>
+            <div className="min-w-0 text-xs">
+              <p className="truncate text-sm text-paper/85">{file ? file.name : "No track selected"}</p>
+              <p className="mt-0.5 text-paper/45">
+                Listening for <span className="font-medium text-paper/75">{genre}</span>
               </p>
             </div>
           </div>
@@ -655,35 +485,18 @@ export default function UploadPage() {
             type="button"
             disabled={!ready}
             onClick={analyze}
-            className={`${btn.primary} w-full sm:w-auto sm:px-7 ${ready ? "before:opacity-60" : ""}`}
+            className={`${btn.primary} w-full sm:w-auto`}
           >
-            <AnimatePresence mode="wait" initial={false}>
-              <motion.span
-                key={decoding ? "prep" : "go"}
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -8 }}
-                transition={{ duration: 0.15 }}
-                className="inline-flex items-center gap-2"
-              >
-                {decoding ? (
-                  <>
-                    <motion.span
-                      className="inline-flex"
-                      animate={{ rotate: 360 }}
-                      transition={{ duration: 0.9, repeat: Infinity, ease: "linear" }}
-                    >
-                      <AudioWaveform size={16} />
-                    </motion.span>
-                    Preparing…
-                  </>
-                ) : (
-                  <>
-                    Analyze track <ArrowRight size={17} />
-                  </>
-                )}
-              </motion.span>
-            </AnimatePresence>
+            {decoding ? (
+              <>
+                <AudioWaveform size={16} className="animate-pulse" />
+                Preparing…
+              </>
+            ) : (
+              <>
+                Analyze track <ArrowRight size={16} />
+              </>
+            )}
           </motion.button>
         </div>
       </ActionBar>

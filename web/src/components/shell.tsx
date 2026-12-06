@@ -1,130 +1,110 @@
-import { useState, type ReactNode } from "react";
-import { Link, NavLink, useLocation } from "react-router-dom";
-import { motion, useMotionValueEvent, useScroll } from "motion/react";
-import { ArrowUpRight, Library as LibraryIcon, Plus } from "lucide-react";
-import Tooltip from "@mui/material/Tooltip";
-import { Logo, Mark } from "./brand/logo";
-import { SoundField } from "./fx/sound-field";
-import { RouteScan, ScopeCursor } from "./fx/scope";
-import { spring } from "../lib/motion";
+import type { ReactNode } from "react";
+import { Link, NavLink } from "react-router-dom";
+import { useScroll, useMotionValueEvent } from "motion/react";
+import { useState } from "react";
+import { Logo } from "./brand/logo";
+import { AccountActions } from "./auth";
+import { Atmosphere } from "./fx/atmosphere";
 
-/** How loud the backdrop should be on each route. */
-function fieldFor(pathname: string) {
-  if (pathname === "/") return { intensity: 1, speed: 1, focus: -0.02 };
-  if (pathname === "/processing") return { intensity: 1.45, speed: 2.6, focus: 0 };
-  if (pathname.startsWith("/result")) return { intensity: 0.55, speed: 0.7, focus: 0.08 };
-  return { intensity: 0.5, speed: 0.6, focus: 0.18 };
-}
+const links = [
+  { to: "/upload", label: "Analyze" },
+  { to: "/library", label: "Library" },
+];
 
+/** Full-width app header: logo and navigation on the left, account on the right. */
 export function Nav() {
   const { scrollY } = useScroll();
-  const [hidden, setHidden] = useState(false);
   const [scrolled, setScrolled] = useState(false);
-  useMotionValueEvent(scrollY, "change", (y) => {
-    const prev = scrollY.getPrevious() ?? 0;
-    setHidden(y > prev && y > 160);
-    setScrolled(y > 12);
-  });
+  useMotionValueEvent(scrollY, "change", (y) => setScrolled(y > 4));
 
   return (
-    <motion.header
-      initial={{ y: -40, opacity: 0 }}
-      animate={{ y: hidden ? -100 : 0, opacity: hidden ? 0 : 1 }}
-      transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
-      className="fixed inset-x-0 top-0 z-50 px-3 pt-3 sm:px-6 sm:pt-5"
+    <header
+      className={`frost fixed inset-x-0 top-0 z-50 border-b transition-colors duration-300 ${scrolled ? "border-white/[.08] bg-ink/70" : "border-white/[.05] bg-ink/25"}`}
     >
-      <motion.div
-        animate={{
-          backgroundColor: scrolled ? "rgba(13,13,18,.72)" : "rgba(13,13,18,0)",
-          borderColor: scrolled ? "rgba(255,255,255,.08)" : "rgba(255,255,255,0)",
-        }}
-        className={`mx-auto flex h-14 max-w-6xl items-center justify-between rounded-full border pl-4 pr-2 transition-[backdrop-filter] duration-300 ${scrolled ? "frost" : ""}`}
-      >
+      <div className="container-wide flex h-16 items-center gap-8">
         <Logo />
-        <nav className="flex items-center gap-1">
-          <NavLink
-            to="/library"
-            className={({ isActive }) =>
-              `relative flex h-10 items-center gap-2 rounded-full px-4 text-sm transition-colors ${isActive ? "text-paper" : "text-paper/55 hover:text-paper"}`
-            }
-          >
-            {({ isActive }) => (
-              <>
-                {isActive && (
-                  <motion.span
-                    layoutId="nav-pill"
-                    transition={spring}
-                    className="absolute inset-0 rounded-full bg-white/[.08] ring-1 ring-white/10"
-                  />
-                )}
-                <LibraryIcon size={15} className="relative" />
-                <span className="relative hidden sm:inline">Library</span>
-              </>
-            )}
-          </NavLink>
-          <Tooltip title="Analyze a new track">
-            <motion.span whileHover={{ scale: 1.04 }} whileTap={{ scale: 0.95 }} className="inline-flex">
-              <Link
-                to="/upload"
-                className="group relative isolate flex h-10 items-center gap-2 overflow-hidden rounded-full bg-paper pl-2 pr-4 text-sm font-medium text-on-accent"
-              >
-                <span className="absolute inset-0 -z-10 bg-spectrum opacity-0 transition-opacity duration-500 group-hover:opacity-100" />
-                <span className="grid size-6 place-items-center rounded-full bg-on-accent text-paper transition-transform duration-300 group-hover:rotate-90">
-                  <Plus size={14} strokeWidth={2.5} />
-                </span>
-                <span className="hidden sm:inline">New analysis</span>
-                <span className="sm:hidden">New</span>
-              </Link>
-            </motion.span>
-          </Tooltip>
+        <nav aria-label="Main" className="hidden items-center gap-1 sm:flex">
+          {links.map((l) => (
+            <NavLink
+              key={l.to}
+              to={l.to}
+              className={({ isActive }) =>
+                `rounded-lg px-3 py-2 text-sm transition-colors ${isActive ? "bg-white/[.07] text-paper" : "text-paper/60 hover:text-paper"}`
+              }
+            >
+              {l.label}
+            </NavLink>
+          ))}
         </nav>
-      </motion.div>
-    </motion.header>
+        <div className="ml-auto flex items-center gap-2">
+          <AccountActions />
+        </div>
+      </div>
+    </header>
+  );
+}
+
+function FooterColumn({ title, items }: { title: string; items: [string, string][] }) {
+  return (
+    <div>
+      <p className="text-sm font-medium text-paper/85">{title}</p>
+      <ul className="mt-4 space-y-3 text-sm text-paper/50">
+        {items.map(([label, to]) => (
+          <li key={to}>
+            <Link to={to} className="transition-colors hover:text-paper">
+              {label}
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
 export function Footer() {
   return (
-    <footer className="relative mt-10 border-t border-white/[.06]">
-      <div className="mx-auto flex max-w-6xl flex-col gap-10 px-5 py-14 sm:px-8 md:flex-row md:items-end md:justify-between">
+    <footer className="relative mt-16 border-t border-white/[.07] bg-ink/40">
+      <div className="container-wide grid gap-12 py-14 md:grid-cols-[2fr_1fr_1fr]">
         <div>
-          <div className="flex items-center gap-3">
-            <Mark size={36} animated speed={0.4} />
-            <span className="text-xl font-semibold tracking-[-.05em]">sonoscope</span>
-          </div>
-          <p className="mt-4 max-w-xs text-sm leading-6 text-paper/40">
-            An instrument for listening closely. Built for producers who dig.
+          <Logo />
+          <p className="mt-4 max-w-xs text-sm leading-6 text-paper/45">
+            Find the loop worth sampling in any track: stems separated, loops measured on the beat,
+            ready for your session.
           </p>
         </div>
-        <div className="flex flex-wrap gap-x-8 gap-y-3 text-sm text-paper/50">
-          {[
-            ["Analyze", "/upload"],
+        <FooterColumn
+          title="Product"
+          items={[
+            ["Analyze a track", "/upload"],
             ["Library", "/library"],
-          ].map(([label, to]) => (
-            <Link key={to} to={to} className="group inline-flex items-center gap-1 transition-colors hover:text-paper">
-              {label}
-              <ArrowUpRight size={14} className="opacity-0 transition-all group-hover:-translate-y-0.5 group-hover:opacity-100" />
-            </Link>
-          ))}
-          <span className="font-mono text-xs text-paper/25 md:ml-6">© 2026 sonoscope</span>
+          ]}
+        />
+        <FooterColumn
+          title="Account"
+          items={[
+            ["My account", "/account"],
+            ["Sign in", "/sign-in"],
+            ["Create an account", "/sign-up"],
+          ]}
+        />
+      </div>
+      <div className="border-t border-white/[.06]">
+        <div className="container-wide flex flex-wrap items-center justify-between gap-3 py-5 text-xs text-paper/35">
+          <span>© 2026 Sonoscope</span>
+          <span>Built for producers who dig.</span>
         </div>
       </div>
     </footer>
   );
 }
 
-/** Persistent chrome: WebGL sound field, grain and nav. Pages animate inside it. */
+/** Persistent chrome: the header. Pages animate inside it. */
 export function Frame({ children }: { children: ReactNode }) {
-  const { pathname } = useLocation();
-  const field = fieldFor(pathname);
-
   return (
-    <main className="relative min-h-screen overflow-x-clip text-paper">
-      <SoundField {...field} />
-      <RouteScan id={pathname.replace(/\/edit$/, "")} />
-      <ScopeCursor />
+    <main className="relative min-h-screen overflow-x-clip bg-ink text-paper">
+      <Atmosphere />
       <Nav />
-      <div className="relative pt-20 sm:pt-24">{children}</div>
+      <div className="relative pt-16">{children}</div>
     </main>
   );
 }

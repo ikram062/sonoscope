@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef } from "react";
 import { Link } from "react-router-dom";
-import { motion, useAnimationFrame, useInView, useReducedMotion } from "motion/react";
+import { useAnimationFrame, useInView, useReducedMotion } from "motion/react";
 import { palette } from "../../lib/sonoscope";
 
 /**
@@ -118,16 +118,9 @@ export function Mark({ size = 32, animated = false, speed = 1, glow = false, cla
 export function Logo({ compact = false }: { compact?: boolean }) {
   return (
     <Link to="/" aria-label="sonoscope home" className="group flex items-center gap-2.5">
-      <motion.span
-        whileHover={{ rotate: 90 }}
-        whileTap={{ scale: 0.9 }}
-        transition={{ type: "spring", stiffness: 200, damping: 14 }}
-        className="inline-flex"
-      >
-        <Mark size={30} animated speed={0.6} />
-      </motion.span>
+      <Mark size={28} />
       {!compact && (
-        <span className="text-[17px] font-semibold tracking-[-.045em] text-paper">
+        <span className="text-[17px] font-semibold tracking-[-.04em] text-paper">
           sonoscope
         </span>
       )}

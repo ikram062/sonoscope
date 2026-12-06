@@ -112,70 +112,67 @@
 
 /* ---------- utilities ---------- */
 
+/* Edge-to-edge row with the page gutters: the header and the footer. */
+@utility container-wide {
+  width: 100%;
+  padding-inline: 1.25rem;
+  @media (width >= 40rem) {
+    padding-inline: 2rem;
+  }
+  @media (width >= 64rem) {
+    padding-inline: 2.5rem;
+  }
+}
+
+/* The page column shared by every page. */
+@utility container-page {
+  width: 100%;
+  max-width: 1440px;
+  margin-inline: auto;
+  padding-inline: 1.25rem;
+  @media (width >= 40rem) {
+    padding-inline: 2rem;
+  }
+  @media (width >= 64rem) {
+    padding-inline: 2.5rem;
+  }
+}
+
+/* The spectrum, as static text paint. Reserved for the brand mark and the loop selection. */
 @utility text-spectrum {
-  background-image: linear-gradient(90deg, #8ef0c9, #9fb4ff, #e6a8ff, #ffc29a, #8ef0c9);
-  background-size: 200% auto;
+  background-image: var(--spectrum);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  animation: spectrum-pan 9s linear infinite;
 }
 
 @utility bg-spectrum {
   background-image: var(--spectrum);
 }
 
-/* Frosted surface used for every card and floating bar. */
+/* The surface used for every card and panel: frosted, translucent, with a hairline
+   border and a faint lit top edge. The atmosphere shows through it. */
 @utility glass {
-  /* No backdrop-filter: the backdrop animates every frame, so blurring it
-     behind every card would re-blur all of them on every frame. */
-  background:
-    linear-gradient(180deg, rgb(255 255 255 / 0.05), rgb(255 255 255 / 0.012)),
-    rgb(11 11 15 / 0.55);
+  background: linear-gradient(180deg, rgb(255 255 255 / 0.05), rgb(255 255 255 / 0.018));
   border: 1px solid rgb(255 255 255 / 0.08);
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.06),
-    0 40px 80px -40px rgb(0 0 0 / 0.7);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05);
+  backdrop-filter: blur(24px) saturate(140%);
+  -webkit-backdrop-filter: blur(24px) saturate(140%);
 }
 
-/* Real frosted glass. Reserved for the two small floating bars (nav, dock). */
+/* Frosted glass, reserved for bars that sit over content (header, bottom bar). */
 @utility frost {
   backdrop-filter: blur(14px) saturate(140%);
   -webkit-backdrop-filter: blur(14px) saturate(140%);
 }
 
-/* A 1px iridescent border drawn with a mask, so it follows any border radius.
-   The element needs its own positioning (relative/absolute/fixed). */
-@utility ring-spectrum {
-  &::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    padding: 1px;
-    border-radius: inherit;
-    background: linear-gradient(135deg, #8ef0c9, #9fb4ff 40%, #e6a8ff 70%, #ffc29a);
-    -webkit-mask:
-      linear-gradient(#000 0 0) content-box,
-      linear-gradient(#000 0 0);
-    -webkit-mask-composite: xor;
-    mask-composite: exclude;
-    pointer-events: none;
-  }
-}
-
-/* React Bits "ShinyText": a highlight sweeps across muted text. */
-@utility shiny-text {
-  background-image: linear-gradient(
-    110deg,
-    rgb(244 241 234 / 0.55) 38%,
-    #fff 50%,
-    rgb(244 241 234 / 0.55) 62%
-  );
-  background-size: 250% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: shine 4.5s linear infinite;
+/* Small caps label in the mono face. */
+@utility label-mono {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgb(244 241 234 / 0.45);
 }
 
 @utility mask-fade-x {
@@ -186,24 +183,65 @@
   mask-image: linear-gradient(180deg, #000 60%, transparent);
 }
 
-@keyframes spectrum-pan {
+/* ---------- atmosphere ---------- */
+
+.mist {
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(120px);
+  will-change: transform;
+}
+.mist-a {
+  left: -12vw;
+  top: -18vh;
+  width: 62vw;
+  height: 62vh;
+  background: radial-gradient(closest-side, rgb(159 180 255 / 0.3), transparent);
+  animation: mist-drift-a 70s ease-in-out infinite alternate;
+}
+.mist-b {
+  right: -14vw;
+  top: 8vh;
+  width: 56vw;
+  height: 70vh;
+  background: radial-gradient(closest-side, rgb(230 168 255 / 0.22), transparent);
+  animation: mist-drift-b 85s ease-in-out infinite alternate;
+}
+.mist-c {
+  left: 18vw;
+  bottom: -30vh;
+  width: 70vw;
+  height: 60vh;
+  background: radial-gradient(closest-side, rgb(142 240 201 / 0.14), transparent);
+  animation: mist-drift-c 95s ease-in-out infinite alternate;
+}
+@keyframes mist-drift-a {
   to {
-    background-position: 200% center;
+    transform: translate3d(14vw, 10vh, 0) scale(1.15);
+  }
+}
+@keyframes mist-drift-b {
+  to {
+    transform: translate3d(-12vw, 14vh, 0) scale(0.9);
+  }
+}
+@keyframes mist-drift-c {
+  to {
+    transform: translate3d(-10vw, -12vh, 0) scale(1.2);
   }
 }
 
-@keyframes shine {
-  from {
-    background-position: 120% 0;
-  }
-  to {
-    background-position: -120% 0;
-  }
+/* Fine film grain: breaks up gradient banding and keeps the mist from looking synthetic. */
+.grain {
+  opacity: 0.05;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .9 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
 }
 
+.atmosphere-still .mist {
+  animation: none;
+}
 @media (prefers-reduced-motion: reduce) {
-  .text-spectrum,
-  .shiny-text {
+  .mist {
     animation: none;
   }
 }

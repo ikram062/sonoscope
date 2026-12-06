@@ -40,7 +40,8 @@ import {
   stemColor,
   stems,
 } from "../../lib/sonoscope";
-import { bouncy, easeOutExpo, fadeUp, press, spring, stagger } from "../../lib/motion";
+import { easeOutExpo, fadeUp, press, stagger } from "../../lib/motion";
+import { usePreferences } from "../../lib/preferences";
 import type { AnalysisState } from "../processing/processing";
 
 type ResultState = AnalysisState & { start?: number; end?: number };
@@ -55,21 +56,20 @@ const reasons: Record<string, string> = {
 };
 
 const swap = {
-  initial: { opacity: 0, y: 14 },
+  initial: { opacity: 0, y: 6 },
   animate: { opacity: 1, y: 0 },
-  exit: { opacity: 0, y: -14 },
-  transition: { duration: 0.35, ease: easeOutExpo },
+  exit: { opacity: 0 },
+  transition: { duration: 0.22, ease: easeOutExpo },
 };
 
 function Stat({ label, children }: { label: string; children: ReactNode }) {
   return (
     <motion.div
       variants={fadeUp}
-      whileHover={{ y: -3 }}
-      className="glass rounded-[20px] bg-ink-2/40 px-5 py-4"
+      className="px-5 py-4 even:border-l [&:nth-child(n+3)]:border-t sm:border-l sm:first:border-l-0 sm:[&:nth-child(n+3)]:border-t-0"
     >
-      <p className="font-mono text-[10px] uppercase tracking-[.2em] text-paper/35">{label}</p>
-      <div className="mt-2 text-xl font-semibold tracking-[-.03em] text-paper/90">{children}</div>
+      <p className="label-mono">{label}</p>
+      <div className="mt-2 text-xl font-medium tracking-[-.03em] text-paper/90">{children}</div>
     </motion.div>
   );
 }
@@ -77,16 +77,14 @@ function Stat({ label, children }: { label: string; children: ReactNode }) {
 function NudgeButton({ label, onClick, children }: { label: string; onClick: () => void; children: ReactNode }) {
   return (
     <Tooltip title={label}>
-      <motion.button
+      <button
         type="button"
-        whileHover={{ scale: 1.1 }}
-        whileTap={{ scale: 0.85 }}
         aria-label={label}
         onClick={onClick}
-        className="grid size-8 place-items-center rounded-full bg-white/[.05] text-paper/60 transition-colors hover:bg-white/10 hover:text-paper"
+        className="grid size-8 place-items-center rounded-lg border border-white/[.08] text-paper/60 transition-colors hover:bg-white/[.06] hover:text-paper"
       >
         {children}
-      </motion.button>
+      </button>
     </Tooltip>
   );
 }
@@ -122,12 +120,15 @@ export default function ResultPage() {
   const [start, setStart] = useState(state.start ?? track.aiStart);
   const [end, setEnd] = useState(state.end ?? track.aiEnd);
   const [snapshot, setSnapshot] = useState<[number, number] | null>(null);
-  const [playing, setPlaying] = useState(false);
+  const { prefs } = usePreferences();
+  // Fresh from an analysis (not a saved loop, not coming back from the editor).
+  const fresh = !saved && !edit && state.start === undefined && !!state.fileName;
+  const [playing, setPlaying] = useState(prefs.autoplay && fresh);
   // Playhead lives in a MotionValue: playback never re-renders the page.
   const pos = useMotionValue(state.start ?? track.aiStart);
   const [seeked, setSeeked] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
-  const [muted, setMuted] = useState<string[]>(["Vocals"]);
+  const [muted, setMuted] = useState<string[]>(prefs.muteVocals ? ["Vocals"] : []);
   const [solo, setSolo] = useState<string | null>(null);
   const [vol, setVol] = useState<Record<string, number>>({
     Vocals: 70,
@@ -203,7 +204,7 @@ export default function ResultPage() {
 
   return (
     <>
-      <section className="mx-auto max-w-6xl px-5 pb-40 pt-6 sm:px-8 sm:pt-10">
+      <section className="container-page pb-36 pt-6 sm:pt-8">
         <motion.div variants={fadeUp}>
           <Link
             to={edit ? basePath : saved ? "/library" : "/upload"}
@@ -214,9 +215,9 @@ export default function ResultPage() {
                 leaveEdit(false);
               }
             }}
-            className="glass group inline-flex items-center gap-2 rounded-full py-2 pl-3 pr-4 text-sm text-paper/55 transition-colors hover:text-paper"
+            className="group -ml-2 inline-flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-paper/55 transition-colors hover:bg-white/[.05] hover:text-paper"
           >
-            <ArrowLeft size={15} className="transition-transform group-hover:-translate-x-0.5" />
+            <ArrowLeft size={15} />
             <AnimatePresence mode="wait" initial={false}>
               <motion.span key={String(edit)} {...swap}>
                 {edit ? "Back to result" : saved ? "Library" : "New analysis"}
@@ -225,7 +226,7 @@ export default function ResultPage() {
           </Link>
         </motion.div>
 
-        <motion.div variants={stagger(0.08, 0.05)} className="mt-8 flex flex-wrap items-end justify-between gap-8">
+        <motion.div variants={stagger(0.06, 0.05)} className="mt-6 flex flex-wrap items-end justify-between gap-8">
           <div className="min-w-0">
             <motion.div variants={fadeUp}>
               <AnimatePresence mode="wait" initial={false}>
@@ -233,9 +234,9 @@ export default function ResultPage() {
                   <Eyebrow
                     icon={
                       edit ? (
-                        <SlidersHorizontal size={13} className="text-iris" />
+                        <SlidersHorizontal size={13} />
                       ) : (
-                        <Sparkles size={13} className="text-orchid" />
+                        <Check size={13} className="text-mint" />
                       )
                     }
                   >
@@ -246,57 +247,51 @@ export default function ResultPage() {
             </motion.div>
             <motion.h1
               variants={fadeUp}
-              className="mt-5 text-5xl font-semibold leading-[.95] tracking-[-.06em] sm:text-7xl"
+              className="mt-4 text-4xl font-medium leading-[1.02] tracking-[-.035em] sm:text-5xl"
             >
               <AnimatePresence mode="wait" initial={false}>
                 <motion.span key={String(edit)} className="inline-block" {...swap}>
                   {edit ? (
                     <>
-                      Dial in the <Serif spectrum>pocket.</Serif>
+                      Dial in the <Serif>pocket.</Serif>
                     </>
                   ) : (
                     <>
-                      We found your <Serif spectrum>moment.</Serif>
+                      We found your <Serif>moment.</Serif>
                     </>
                   )}
                 </motion.span>
               </AnimatePresence>
             </motion.h1>
-            <motion.div variants={fadeUp} className="mt-5 flex flex-wrap items-center gap-2 text-sm">
+            <motion.div variants={fadeUp} className="mt-4 flex flex-wrap items-center gap-2 text-sm">
               <span className="truncate text-paper/60">{track.title}</span>
               <span className="size-1 rounded-full bg-paper/20" />
-              <span className="flex items-center gap-1.5 rounded-full bg-white/[.05] px-2.5 py-1 text-xs text-paper/70">
+              <span className="flex items-center gap-1.5 rounded-md border border-white/[.08] px-2 py-0.5 text-xs text-paper/70">
                 <span className="size-1.5 rounded-full" style={{ background: genreColor[genre] }} />
                 {genre}
               </span>
             </motion.div>
           </div>
 
-          <motion.div
-            variants={{ hidden: { opacity: 0, scale: 0.6 }, show: { opacity: 1, scale: 1, transition: bouncy } }}
-            className="flex items-center gap-4"
-          >
+          <motion.div variants={fadeUp} className="flex items-center gap-4">
             <span className="text-right">
               <span className="block text-sm font-medium">{playing ? "Playing loop" : "Play loop"}</span>
-              <span className="mt-0.5 hidden font-mono text-[10px] uppercase tracking-[.18em] text-paper/30 sm:block">
-                Space to toggle
+              <span className="mt-0.5 hidden text-xs text-paper/40 sm:block">
+                Press <kbd className="rounded border border-white/[.12] px-1 font-mono text-[10px]">Space</kbd> to toggle
               </span>
             </span>
             <PlayButton
               playing={playing}
               onClick={togglePlay}
               label={playing ? "Pause loop" : "Play loop"}
-              size={68}
+              size={56}
             />
           </motion.div>
         </motion.div>
 
         <motion.div
-          variants={{
-            hidden: { opacity: 0, y: 30, scale: 0.98 },
-            show: { opacity: 1, y: 0, scale: 1, transition: { duration: 0.9, ease: easeOutExpo, delay: 0.15 } },
-          }}
-          className="mt-10"
+          variants={fadeUp}
+          className="mt-8"
         >
           <Waveform
             editable={edit}
@@ -328,14 +323,14 @@ export default function ResultPage() {
               initial={{ height: 0, opacity: 0, marginTop: 0 }}
               animate={{ height: "auto", opacity: 1, marginTop: 12 }}
               exit={{ height: 0, opacity: 0, marginTop: 0 }}
-              transition={spring}
+              transition={{ duration: 0.25, ease: easeOutExpo }}
               className="overflow-hidden"
             >
-              <div className="glass flex flex-wrap items-center justify-between gap-3 rounded-[20px] bg-ink-2/40 px-4 py-3 text-xs">
+              <div className="glass flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3 text-xs">
                 <div className="flex flex-wrap items-center gap-6">
                   {(["start", "end"] as const).map((w) => (
                     <div key={w} className="flex items-center gap-2">
-                      <span className="w-9 font-mono text-[10px] uppercase tracking-[.18em] text-paper/40">{w}</span>
+                      <span className="label-mono w-10">{w}</span>
                       <NudgeButton label={`Move ${w} one bar earlier`} onClick={() => nudge(w, -barPct)}>
                         <Minus size={13} />
                       </NudgeButton>
@@ -355,28 +350,27 @@ export default function ResultPage() {
                     </div>
                   ))}
                 </div>
-                <motion.button
+                <button
                   type="button"
-                  whileTap={{ scale: 0.95 }}
-                  whileHover="hover"
                   disabled={!modified}
                   onClick={() => {
                     setStart(track.aiStart);
                     setEnd(track.aiEnd);
                   }}
-                  className="flex items-center gap-1.5 rounded-full px-3 py-2 text-paper/55 transition-colors hover:bg-white/[.06] hover:text-paper disabled:opacity-30"
+                  className="flex items-center gap-1.5 rounded-lg px-3 py-2 text-paper/55 transition-colors hover:bg-white/[.06] hover:text-paper disabled:pointer-events-none disabled:opacity-30"
                 >
-                  <motion.span className="inline-flex" variants={{ hover: { rotate: -180 } }} transition={spring}>
-                    <RotateCcw size={13} />
-                  </motion.span>
+                  <RotateCcw size={13} />
                   Reset to AI pick
-                </motion.button>
+                </button>
               </div>
             </motion.div>
           )}
         </AnimatePresence>
 
-        <motion.div variants={stagger(0.06, 0.25)} className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <motion.div
+          variants={stagger(0.05, 0.15)}
+          className="glass mt-4 grid grid-cols-2 overflow-hidden rounded-xl sm:grid-cols-4"
+        >
           <Stat label="Length">
             <Num value={barsCount} /> <span className="text-sm font-normal text-paper/40">bars ·</span>{" "}
             <Num value={loopSeconds} format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }} suffix="s" className="text-sm font-normal text-paper/60" />
@@ -394,31 +388,29 @@ export default function ResultPage() {
           </Stat>
         </motion.div>
 
-        <motion.div variants={stagger(0.12, 0.35)} className="mt-6 grid gap-5 lg:grid-cols-[1.1fr_.9fr]">
+        <motion.div variants={stagger(0.08, 0.2)} className="mt-4 grid gap-4 lg:grid-cols-[1.1fr_.9fr]">
           {/* Why this loop */}
-          <motion.div variants={fadeUp} className="glass ring-spectrum relative overflow-hidden rounded-[28px] bg-ink-2/40 p-6 sm:p-8">
-            <div aria-hidden className="absolute -right-32 -top-32 size-96 bg-[radial-gradient(closest-side,rgba(230,168,255,.14),transparent)]" />
+          <motion.div variants={fadeUp} className="glass relative overflow-hidden rounded-2xl p-6 sm:p-7">
             <div className="relative flex items-center justify-between gap-3">
-              <Eyebrow icon={<Sparkles size={13} className="text-orchid" />}>Why this loop</Eyebrow>
+              <Eyebrow icon={<Sparkles size={13} />}>Why this loop</Eyebrow>
               <AnimatePresence>
                 {modified && (
                   <motion.span
-                    initial={{ scale: 0, opacity: 0 }}
-                    animate={{ scale: 1, opacity: 1 }}
-                    exit={{ scale: 0, opacity: 0 }}
-                    transition={bouncy}
-                    className="rounded-full bg-white/[.08] px-2.5 py-1 text-[11px] text-paper/60"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    className="rounded-md border border-white/[.1] px-2 py-0.5 text-[11px] text-paper/60"
                   >
                     Edited by you
                   </motion.span>
                 )}
               </AnimatePresence>
             </div>
-            <div className="relative mt-5 min-h-[112px]">
+            <div className="relative mt-5 min-h-[96px]">
               <AnimatePresence mode="wait" initial={false}>
-                <motion.p key={genre} {...swap} className="text-xl leading-9 tracking-[-.01em] text-paper/85 sm:text-2xl sm:leading-10">
+                <motion.p key={genre} {...swap} className="text-lg leading-8 tracking-[-.01em] text-paper/85 sm:text-xl sm:leading-9">
                   This section repeats 6 times and has {reasons[genre]} — a strong{" "}
-                  <Serif spectrum>{genre}</Serif> pick.
+                  <Serif>{genre}</Serif> pick.
                 </motion.p>
               </AnimatePresence>
             </div>
@@ -429,61 +421,43 @@ export default function ResultPage() {
                   {modified ? "—" : <Num value={94} suffix="%" />}
                 </span>
               </div>
-              <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-white/[.07]">
+              <div className="mt-2.5 h-1 overflow-hidden rounded-full bg-white/[.07]">
                 <motion.div
-                  className="h-full rounded-full bg-spectrum shadow-[0_0_14px_rgba(159,180,255,.7)]"
+                  className="h-full rounded-full bg-mint"
                   initial={{ width: "0%" }}
                   animate={{ width: modified ? "0%" : "94%" }}
                   transition={{ duration: 1.2, ease: easeOutExpo, delay: modified ? 0 : 0.6 }}
                 />
               </div>
             </div>
-            <motion.ul initial="hidden" animate="show" variants={stagger(0.1, 0.8)} className="relative mt-7 space-y-2.5 text-sm text-paper/60">
+            <ul className="relative mt-6 space-y-2.5 text-sm text-paper/65">
               {[
                 "Starts on a downbeat — no clicks at the seam",
                 "Low vocal bleed in the drum stem",
                 `Energy matches typical ${genre} arrangements`,
               ].map((r) => (
-                <motion.li
-                  key={r}
-                  variants={{ hidden: { opacity: 0, x: -10 }, show: { opacity: 1, x: 0, transition: spring } }}
-                  className="flex items-start gap-2.5"
-                >
-                  <motion.span
-                    variants={{ hidden: { scale: 0 }, show: { scale: 1, transition: bouncy } }}
-                    className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full bg-mint/15 text-mint"
-                  >
-                    <Check size={10} strokeWidth={3.5} />
-                  </motion.span>
+                <li key={r} className="flex items-start gap-2.5">
+                  <Check size={15} className="mt-0.5 shrink-0 text-mint" />
                   {r}
-                </motion.li>
+                </li>
               ))}
-            </motion.ul>
-            <div className="relative mt-7 border-t border-white/[.07] pt-6">
-              <p className="font-mono text-[10px] uppercase tracking-[.2em] text-paper/35">Re-score for a different genre</p>
+            </ul>
+            <div className="relative mt-6 border-t border-white/[.07] pt-5">
+              <p className="label-mono">Re-score for a different genre</p>
               <div className="mt-3.5 flex flex-wrap gap-1.5">
                 {genres.map((g) => {
                   const on = genre === g;
                   return (
-                    <motion.button
+                    <button
                       key={g}
                       type="button"
-                      whileHover={{ y: -2 }}
-                      whileTap={{ scale: 0.92 }}
                       onClick={() => setGenre(g)}
                       aria-pressed={on}
-                      className={`relative rounded-full px-3.5 py-1.5 text-xs transition-colors ${on ? "font-medium text-on-accent" : "bg-white/[.05] text-paper/55 hover:bg-white/10 hover:text-paper"}`}
+                      className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs transition-colors ${on ? "border-white/25 bg-white/[.08] text-paper" : "border-white/[.08] text-paper/55 hover:border-white/[.16] hover:text-paper"}`}
                     >
-                      {on && (
-                        <motion.span
-                          layoutId="genre-chip"
-                          transition={spring}
-                          className="absolute inset-0 rounded-full"
-                          style={{ background: genreColor[g], boxShadow: `0 6px 24px -6px ${genreColor[g]}` }}
-                        />
-                      )}
-                      <span className="relative">{g}</span>
-                    </motion.button>
+                      <span className="size-1.5 rounded-full" style={{ background: genreColor[g] }} />
+                      {g}
+                    </button>
                   );
                 })}
               </div>
@@ -491,9 +465,9 @@ export default function ResultPage() {
           </motion.div>
 
           {/* Stem mixer */}
-          <motion.div variants={fadeUp} className="glass rounded-[28px] bg-ink-2/40 p-6 sm:p-8">
+          <motion.div variants={fadeUp} className="glass rounded-2xl p-6 sm:p-7">
             <div className="flex items-center justify-between">
-              <Eyebrow icon={<SlidersHorizontal size={13} className="text-iris" />}>Stem mixer</Eyebrow>
+              <Eyebrow icon={<SlidersHorizontal size={13} />}>Stem mixer</Eyebrow>
               <AnimatePresence>
                 {(solo || muted.length > 0) && (
                   <motion.button
@@ -506,33 +480,30 @@ export default function ResultPage() {
                       setSolo(null);
                       setMuted([]);
                     }}
-                    className="rounded-full px-2.5 py-1 text-xs text-paper/45 transition-colors hover:bg-white/[.06] hover:text-paper"
+                    className="rounded-md px-2.5 py-1 text-xs text-paper/50 transition-colors hover:bg-white/[.06] hover:text-paper"
                   >
                     Reset
                   </motion.button>
                 )}
               </AnimatePresence>
             </div>
-            <motion.div initial="hidden" animate="show" variants={stagger(0.06, 0.5)} className="mt-6 space-y-1">
+            <div className="mt-5 space-y-1">
               {stems.map((s) => {
                 const on = audible(s);
                 const isMuted = muted.includes(s);
                 const c = stemColor[s];
                 return (
-                  <motion.div
+                  <div
                     key={s}
-                    variants={{ hidden: { opacity: 0, x: 16 }, show: { opacity: 1, x: 0, transition: spring } }}
-                    className="flex items-center gap-3 rounded-2xl px-2 py-1 transition-colors hover:bg-white/[.025]"
+                    className="flex items-center gap-3 rounded-xl px-2 py-1 transition-colors hover:bg-white/[.025]"
                   >
                     <motion.div animate={{ opacity: on ? 1 : 0.4 }} className="flex min-w-0 flex-1 items-center gap-3">
-                      <motion.span
-                        animate={{ scale: solo === s ? 1.2 : 1 }}
-                        transition={bouncy}
-                        className="grid size-8 shrink-0 place-items-center rounded-xl"
+                      <span
+                        className="grid size-8 shrink-0 place-items-center rounded-lg transition-colors"
                         style={{ background: alpha(c, on ? 0.14 : 0.05), color: on ? c : "rgba(244,241,234,.4)" }}
                       >
                         <IconFor stem={s} size={14} />
-                      </motion.span>
+                      </span>
                       <span className="flex w-16 items-center gap-1.5 text-xs text-paper/75">
                         {s}
                         {playing && on && (
@@ -559,10 +530,10 @@ export default function ResultPage() {
                         aria-pressed={isMuted}
                         onClick={() => setMuted((m) => (m.includes(s) ? m.filter((x) => x !== s) : [...m, s]))}
                         animate={{
-                          backgroundColor: isMuted ? "rgba(255,138,138,.15)" : "rgba(255,255,255,0)",
+                          backgroundColor: isMuted ? "rgba(255,138,138,.12)" : "rgba(255,255,255,0)",
                           color: isMuted ? "#ff8a8a" : "rgba(244,241,234,.4)",
                         }}
-                        className="grid size-8 place-items-center rounded-full hover:text-paper"
+                        className="grid size-8 place-items-center rounded-lg hover:text-paper"
                       >
                         <AnimatePresence mode="wait" initial={false}>
                           <motion.span
@@ -587,36 +558,33 @@ export default function ResultPage() {
                         animate={{
                           backgroundColor: solo === s ? c : alpha(c, 0),
                           color: solo === s ? "#0a0a0f" : "rgba(244,241,234,.4)",
-                          scale: solo === s ? [1, 1.25, 1] : 1,
                         }}
-                        className="grid size-8 place-items-center rounded-full font-mono text-[11px] font-semibold hover:text-paper"
+                        className="grid size-8 place-items-center rounded-lg font-mono text-[11px] font-semibold hover:text-paper"
                       >
                         S
                       </motion.button>
                     </Tooltip>
-                  </motion.div>
+                  </div>
                 );
               })}
-            </motion.div>
+            </div>
           </motion.div>
         </motion.div>
       </section>
 
-      <ActionBar width="max-w-4xl">
-        <div className="flex items-center justify-between gap-3 p-2.5 pl-3 sm:pl-5">
+      <ActionBar>
+        <div className="flex h-[72px] items-center justify-between gap-3">
           <p className="hidden items-center gap-2.5 text-sm text-paper/50 sm:flex">
-            <motion.span
-              className="inline-flex text-iris"
-              animate={playing ? { rotate: 360 } : { rotate: 0 }}
-              transition={playing ? { duration: 2, repeat: Infinity, ease: "linear" } : spring}
-            >
-              <Repeat size={15} />
-            </motion.span>
+            <Repeat size={15} className="text-paper/45" />
             <span className="text-paper/85">
               <Num value={barsCount} />-bar loop
             </span>
             <span className="size-1 rounded-full bg-paper/20" />
-            <span style={{ color: genreColor[genre] }}>{genre}</span>
+            <span>{genre}</span>
+            <span className="size-1 rounded-full bg-paper/20" />
+            <span className="font-mono text-xs">
+              {formatTime((start / 100) * track.duration)}–{formatTime((end / 100) * track.duration)}
+            </span>
           </p>
           <motion.div layout className="flex w-full gap-2.5 sm:w-auto">
             <motion.button
@@ -629,9 +597,9 @@ export default function ResultPage() {
               <AnimatePresence mode="wait" initial={false}>
                 <motion.span
                   key={String(edit)}
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -10 }}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
                   transition={{ duration: 0.12 }}
                   className="inline-flex items-center gap-2"
                 >
@@ -656,9 +624,9 @@ export default function ResultPage() {
               <AnimatePresence mode="wait" initial={false}>
                 <motion.span
                   key={String(edit)}
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -10 }}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
                   transition={{ duration: 0.12 }}
                 >
                   {edit ? "Save loop" : saved ? "Update loop" : "Save to library"}
