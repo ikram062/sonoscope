@@ -1,55 +1,155 @@
-import { useEffect, useMemo, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion, useSpring } from "motion/react";
-import { Check, FileAudio, LoaderCircle } from "lucide-react";
+import { ArrowLeft, Check, CircleAlert, FileAudio, LoaderCircle } from "lucide-react";
 import { Waveform } from "../../components/waveform";
 import { Eyebrow, Num, Serif } from "../../components/ui";
 import { btn } from "../../lib/styles";
 import { alpha, demoWave, formatTime, genreColor, palette } from "../../lib/sonoscope";
 import { fadeUp, stagger } from "../../lib/motion";
+import {
+  deleteAnalysis,
+  estimateAnalysisSeconds,
+  getAnalysis,
+  startAnalysis,
+  type AnalyzeJob,
+} from "../../lib/analyze-api";
+import { StemApiError } from "../../lib/stems-api";
 
 export type AnalysisState = {
   genre?: string;
   fileName?: string;
   duration?: number;
   bars?: number[] | null;
+  /** The uploaded song. History state can hold a File, so it survives this navigation. */
+  file?: File;
 };
 
 const PLACEHOLDER_WAVE = demoWave(7, 120);
 
+// One upload per visit to this page. React's dev mode mounts effects twice, so
+// without this the song would be uploaded twice (and the second rejected as busy).
+const started = new Map<string, Promise<AnalyzeJob>>();
+
+const STAGE_INDEX: Record<string, number> = { queued: 0, separating: 0, beats: 1, scoring: 2, matching: 2, deciding: 3, done: 4 };
+
 export default function ProcessingPage() {
   const navigate = useNavigate();
-  const rawState = useLocation().state as AnalysisState | null;
+  const location = useLocation();
+  const rawState = location.state as AnalysisState | null;
   const state = useMemo(() => rawState ?? {}, [rawState]);
   const genre = state.genre ?? "Hip-Hop";
-  const [p, setP] = useState(4);
+  const [job, setJob] = useState<AnalyzeJob | null>(null);
+  const [error, setError] = useState<{ type: string; message: string } | null>(
+    state.file ? null : { type: "NoTrack", message: "There's no track to analyze. Choose one on the upload page." },
+  );
+  const [now, setNow] = useState(() => Date.now());
+  const [startedAt] = useState(() => Date.now());
+  // When the AI step began: it can take up to ~2 min, so the bar keeps creeping meanwhile.
+  const [decidingSince, setDecidingSince] = useState<number | null>(null);
+  const jobId = useRef<string | null>(null);
 
-  // Drives both the progress bar and the scan across the waveform, without re-renders.
-  const smooth = useSpring(4, { stiffness: 60, damping: 20 });
-  useEffect(() => smooth.set(p), [p, smooth]);
+  // Start the analysis once, then poll it every second.
+  useEffect(() => {
+    if (!state.file) return;
+    let alive = true;
+    let poll: ReturnType<typeof setInterval> | undefined;
+    const promise = started.get(location.key) ?? startAnalysis(state.file, genre);
+    started.set(location.key, promise);
+    const fail = (e: unknown) => {
+      if (!alive) return;
+      setError({ type: e instanceof StemApiError ? e.type : "Error", message: (e as Error).message });
+    };
+    promise
+      .then((first) => {
+        if (!alive) return;
+        jobId.current = first.id;
+        setJob(first);
+        poll = setInterval(async () => {
+          try {
+            const next = await getAnalysis(first.id);
+            if (!alive) return;
+            setJob(next);
+            if (next.status !== "running") clearInterval(poll);
+            if (next.status === "error") setError(next.error ?? { type: "Error", message: "Analysis failed" });
+          } catch (e) {
+            clearInterval(poll);
+            fail(e);
+          }
+        }, 1000);
+      })
+      .catch(fail);
+    const tick = setInterval(() => setNow(Date.now()), 250);
+    return () => {
+      alive = false;
+      clearInterval(poll);
+      clearInterval(tick);
+    };
+  }, [state.file, genre, location.key]);
 
   const stages = [
-    { at: 0, label: "Separating stems", detail: "Vocals, drums, bass, guitar, piano, other" },
-    { at: 30, label: "Mapping repetition", detail: "Finding the sections that recur" },
-    { at: 60, label: "Scoring loops", detail: "Energy, groove and how cleanly it repeats" },
-    { at: 85, label: `Matching ${genre}`, detail: "Picking the best fit and a starting mix" },
+    { label: "Separating stems", detail: "Vocals, drums, bass, guitar, piano, other" },
+    { label: "Mapping repetition", detail: "Tempo, bars and the sections that recur" },
+    { label: "Measuring loops", detail: "Every 4- and 8-bar section: stems, groove, seams" },
+    { label: `AI picking a ${genre} loop`, detail: "A loopable section to build on, and its mix · up to 2 min" },
   ];
 
-  useEffect(() => {
-    fetch("/api/analyze", { method: "POST" }).catch(() => {});
-    const id = setInterval(() => setP((v) => Math.min(100, v + 3 + Math.random() * 4)), 220);
-    return () => clearInterval(id);
-  }, []);
+  // Separation is ~95% of the work, so it gets most of the bar, paced by an
+  // estimate from the song's length. The analysis stages fill the rest.
+  const stageIndex = STAGE_INDEX[job?.stage ?? "queued"] ?? 0;
+  const estimate = estimateAnalysisSeconds(state.duration || 180);
+  const elapsed = (now - startedAt) / 1000;
+  if (job?.stage === "deciding" && decidingSince === null) setDecidingSince(now);
+  const deciding = decidingSince === null ? 0 : (now - decidingSince) / 1000;
+  const p =
+    job?.status === "done"
+      ? 100
+      : stageIndex === 0
+        ? 2 + 78 * Math.min(1, elapsed / estimate)
+        : stageIndex === 3
+          ? 90 + 9 * (1 - Math.exp(-deciding / 45)) // eases toward 99% over the AI step's ~2 min
+          : ([0, 82, 86][stageIndex] ?? 96);
 
-  const done = p >= 100;
+  // Drives the scan across the waveform without re-renders.
+  const smooth = useSpring(2, { stiffness: 60, damping: 20 });
+  useEffect(() => smooth.set(p), [p, smooth]);
+
+  const done = job?.status === "done";
   useEffect(() => {
-    if (!done) return;
-    const t = setTimeout(() => navigate("/result/sonoscope-demo", { replace: true, state }), 1100);
+    if (!done || !job) return;
+    const t = setTimeout(
+      () => navigate(`/result/${job.id}`, { replace: true, state: { ...state, file: undefined } }),
+      1100,
+    );
     return () => clearTimeout(t);
-  }, [done, navigate, state]);
+  }, [done, job, navigate, state]);
 
-  const current = stages.findLastIndex((s) => p >= s.at);
-  const accent = genreColor[genre];
+  const current = Math.min(stageIndex, stages.length - 1);
+  const accent = genreColor[genre] ?? palette.mint;
+  const cancel = () => {
+    if (jobId.current) void deleteAnalysis(jobId.current);
+    navigate("/upload");
+  };
+
+  if (error) {
+    return (
+      <section className="container-page flex min-h-[calc(100vh-4rem)] flex-col justify-center py-12">
+        <motion.div variants={fadeUp} className="glass mx-auto w-full max-w-lg rounded-2xl p-8 text-center">
+          <span className="mx-auto grid size-11 place-items-center rounded-full border border-danger/30 bg-danger/10 text-danger">
+            <CircleAlert size={20} />
+          </span>
+          <h1 className="mt-5 text-2xl font-medium tracking-[-.03em]">
+            {error.type === "NoTrack" ? "Nothing to analyze" : "The analysis didn't finish"}
+          </h1>
+          <p className="mt-3 text-sm leading-6 text-paper/55">{error.message}</p>
+          {error.type !== "NoTrack" && <p className="mt-1 font-mono text-[11px] text-paper/30">{error.type}</p>}
+          <Link to="/upload" className={`${btn.primary} mt-7`}>
+            <ArrowLeft size={16} /> Back to upload
+          </Link>
+        </motion.div>
+      </section>
+    );
+  }
 
   return (
     <section className="container-page flex min-h-[calc(100vh-4rem)] flex-col justify-center py-12">
@@ -80,7 +180,8 @@ export default function ProcessingPage() {
           </AnimatePresence>
         </motion.h1>
         <motion.p variants={fadeUp} className="mt-3 text-paper/50">
-          This usually takes under a minute. You can leave this tab open.
+          Separating the stems takes most of the time, about {Math.max(1, Math.round(estimate / 60))} min for this
+          track. You can leave this tab open.
         </motion.p>
 
         <motion.div variants={fadeUp} className="glass mt-10 rounded-2xl">
@@ -131,7 +232,7 @@ export default function ProcessingPage() {
               const isDone = i < current || done;
               const active = i === current && !done;
               return (
-                <li key={s.at} className="flex items-center gap-3.5 px-5 py-3.5">
+                <li key={s.label} className="flex items-center gap-3.5 px-5 py-3.5">
                   <span
                     className={`grid size-6 shrink-0 place-items-center rounded-full border transition-colors ${isDone ? "border-mint/40 bg-mint/10 text-mint" : active ? "border-white/20 text-paper/80" : "border-white/[.1] text-paper/25"}`}
                   >
@@ -150,7 +251,7 @@ export default function ProcessingPage() {
                     <p className="mt-0.5 truncate text-xs text-paper/35">{s.detail}</p>
                   </div>
                   <span className="hidden font-mono text-[11px] text-paper/30 sm:block">
-                    {isDone ? "Done" : active ? "In progress" : "Queued"}
+                    {isDone ? "Done" : active ? (i === 0 ? `${Math.floor(elapsed)} s` : "In progress") : "Queued"}
                   </span>
                 </li>
               );
@@ -158,9 +259,11 @@ export default function ProcessingPage() {
           </ol>
         </motion.div>
 
-        <motion.div variants={fadeUp} className="mt-5 flex items-center justify-between">
-          <p className="text-xs text-paper/35">{done ? "Opening your loop…" : "Stems and loops are kept private to your account."}</p>
-          <button type="button" onClick={() => navigate("/upload")} className={btn.ghost}>
+        <motion.div variants={fadeUp} className="mt-5 flex items-center justify-between gap-4">
+          <p className="truncate text-xs text-paper/35">
+            {done ? "Opening your loop…" : (job?.stageLabel ?? "Uploading your track…")}
+          </p>
+          <button type="button" onClick={cancel} className={btn.ghost}>
             Cancel
           </button>
         </motion.div>

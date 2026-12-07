@@ -1,0 +1,130 @@
+/** Client for the loop analysis API (server/src/routes/analyze.routes.ts). */
+
+import { StemApiError, type StemKey } from "./stems-api";
+
+export type LoopPick = {
+  start: number;
+  end: number;
+  bars: number;
+  score: number;
+  repeats: number;
+  reason: string;
+  reasons: string[];
+  loop_stems: string[];
+  /** Metronome click times within the loop, in seconds from its start (one per beat). */
+  beats: number[];
+  /** Suggested level per stem for this genre (0 = muted, 1 = full), and why. */
+  mix?: Record<string, number>;
+  mix_notes?: string[];
+};
+
+/** The AI that can choose the loop (stems/loop_agent.py). */
+export type AiProvider = "gemini" | "claude";
+
+/** Who chose the loop: an AI model (with the steps it took), or the rule-based fallback (and why). */
+export type DecidedBy =
+  | {
+      kind: "ai";
+      /** Missing in results analysed before Gemini support; those were all Claude. */
+      provider?: AiProvider;
+      /** The exact model, e.g. "gemini-3.8-flash" or "claude-opus-5-5". */
+      model: string;
+      steps: string[];
+    }
+  | { kind: "rules"; why: string };
+
+/** "Gemini" or "Claude" for an AI decision; "AI" when there is none. */
+export function aiName(decided: DecidedBy | undefined): string {
+  if (decided?.kind !== "ai") return "AI";
+  const provider = decided.provider ?? (decided.model.startsWith("gemini") ? "gemini" : "claude");
+  return provider === "gemini" ? "Gemini" : "Claude";
+}
+
+export type LoopResult = {
+  bpm: number;
+  key: string;
+  genre: string;
+  duration: number;
+  best: LoopPick;
+  candidates: LoopPick[];
+  decided_by?: DecidedBy;
+};
+
+export type AnalyzeJob = {
+  id: string;
+  status: "running" | "done" | "error";
+  stage: "queued" | "separating" | "beats" | "scoring" | "matching" | "deciding" | "done" | "error";
+  stageLabel: string;
+  fileName: string;
+  genre: string;
+  clipSeconds: number | null;
+  elapsedSeconds: number;
+  runtimeSeconds: number | null;
+  result: LoopResult | null;
+  files: {
+    loop: string;
+    mix: string;
+    stems: Record<StemKey, string>;
+    loopStems: Record<StemKey, string>;
+  } | null;
+  rescoring: boolean;
+  error: { type: string; message: string } | null;
+};
+
+/** UI genre labels (Hip-Hop, R&B, ...) ↔ the API's enum values. */
+export const GENRE_ENUM: Record<string, string> = {
+  "Hip-Hop": "HIP_HOP",
+  "R&B": "RNB",
+  "Lo-Fi": "LOFI",
+  Pop: "POP",
+  Electronic: "ELECTRONIC",
+  Other: "OTHER",
+};
+export const GENRE_LABEL: Record<string, string> = {
+  ...Object.fromEntries(Object.entries(GENRE_ENUM).map(([label, value]) => [value, label])),
+  ROCK: "Rock",
+  JAZZ: "Jazz",
+};
+
+async function parse<T>(res: Response): Promise<T> {
+  const body = await res.json().catch(() => null);
+  if (!res.ok) {
+    const err = body?.error;
+    throw new StemApiError(
+      err?.type ?? `HTTP ${res.status}`,
+      err?.message ??
+        (res.status >= 500 ? "Can't reach the Sonoscope server. Is it running (cd server && npm run dev)?" : res.statusText),
+    );
+  }
+  return body as T;
+}
+
+export async function startAnalysis(file: File, genre: string, clipSeconds?: number) {
+  const q = new URLSearchParams({ genre: GENRE_ENUM[genre] ?? genre });
+  if (clipSeconds) q.set("clip", String(clipSeconds));
+  const res = await fetch(`/api/analyze?${q}`, {
+    method: "POST",
+    headers: { "X-Filename": encodeURIComponent(file.name), "Content-Type": "application/octet-stream" },
+    body: file,
+  });
+  return parse<AnalyzeJob>(res);
+}
+
+export async function getAnalysis(id: string) {
+  return parse<AnalyzeJob>(await fetch(`/api/analyze/${id}`));
+}
+
+/** Re-pick the loop for another genre: no new separation, but the AI decides again (~20-60 s). */
+export async function rescoreAnalysis(id: string, genre: string) {
+  const q = new URLSearchParams({ genre: GENRE_ENUM[genre] ?? genre });
+  return parse<AnalyzeJob>(await fetch(`/api/analyze/${id}/rescore?${q}`, { method: "POST" }));
+}
+
+export function deleteAnalysis(id: string) {
+  return fetch(`/api/analyze/${id}`, { method: "DELETE", keepalive: true }).catch(() => undefined);
+}
+
+/** Rough wall time for the whole analysis on the M3 Pro CPU we benchmarked. */
+export function estimateAnalysisSeconds(audioSeconds: number) {
+  return 6 + audioSeconds * 0.36; // separation only; the AI step adds ~20-60 s after it
+}

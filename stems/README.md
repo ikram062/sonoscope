@@ -160,7 +160,7 @@ Since the app deletes user audio after the session:
 
 ```bash
 cd stems
-.venv/bin/python -m pytest -s tests                 # synthetic 15 s clip, ~25 s total
+.venv/bin/python -m pytest -s tests                 # stems + loop detection, ~50 s total
 SONOSCOPE_TEST_AUDIO=~/Music/song.mp3 .venv/bin/python -m pytest -s tests   # first 15 s of a real song
 ```
 
@@ -172,3 +172,244 @@ The tests check:
 - every bad input raises its named exception and leaves `out_dir` empty: missing file, bad extension, corrupt mp3, too short, too long, Demucs failure, timeout, bad device
 
 The synthetic clip (tones + noise) isn't real music. The model drops part of it, and its sum error varies between 6% and 25% from run to run. So with the synthetic clip the sum check only reports; it hard-fails only on real audio.
+
+
+---
+
+# Loop detection (Sonoscope)
+
+The second step of the pipeline: given a song, its six stems and a genre, find the best 4 or 8 bar loop to sample and explain why. It has two parts:
+
+1. **Measuring** (`find_loop.py`, deterministic signal processing with librosa + numpy): tempo, beat grid, bars, key, and measurements of every 4- and 8-bar window (which stems play, repetition, seam, energy, groove). It also produces a rule-based pick from per-genre weights.
+2. **Deciding** (`loop_agent.py`, an AI agent run by Gemini or Claude): the model reads the measurements with tools, inspects the windows it finds promising, then chooses the loop, writes the explanation and sets the stem mix for the genre. It can't hear the audio; it reasons over the measurements. Loop bounds and metronome clicks always come from the measured beat grid.
+
+- `find_loop.py`: `find_loop(mix_path, stems, genre, top_k=3, timeout=120, context=None)`, the measuring and the rule-based pick
+- `loop_agent.py`: `choose_with_ai(result, context, genre)`, the agent (see "The AI decision" below)
+- `analyze.py`: the whole job (separate → find the loop → cut the loop WAVs), with a CLI for the server
+- `server/src/routes/analyze.routes.ts`: `/api/analyze`, a background job like `/api/stems`
+
+## Usage
+
+```bash
+# One shot: separate, analyse, write result.json + WAVs into ./job
+.venv/bin/python analyze.py song.mp3 --genre HIP_HOP --out ./job [--clip 30] [--device cpu] [--json] [--timeout 600]
+```
+
+```python
+from separate import separate_stems
+from find_loop import find_loop
+
+stems = separate_stems("song.mp3", "./job")
+result = find_loop("song.wav", stems, "Hip-Hop")   # the mix must match the stems' length (decode it first)
+```
+
+Genres: the Prisma `Genre` values `ROCK, HIP_HOP, RNB, LOFI, POP, JAZZ, ELECTRONIC, OTHER`, or the UI labels `Hip-Hop, R&B, Lo-Fi, Pop, Electronic, Other` (case doesn't matter). The UI doesn't offer Rock and Jazz yet; the analysis supports them.
+
+The first run after installing takes about 25 s longer while numba compiles librosa's internals. After that it's cached.
+
+## How it works
+
+1. **Load and check.** The mix and all six stems are read, checked to have the same length (±50 ms) and the stems the same sample rate, then converted to 22,050 Hz mono for analysis.
+2. **Tempo.** An onset-strength envelope is computed from the drums stem (or the mix if the drums stem is nearly empty). Its autocorrelation is scanned from 60 to 180 BPM, and the strongest peak is the pulse. Only that tempo's **half and double** compete with it: they're compared on a kick/snare band (below 1.5 kHz), because people hear tempo from kick and snare, while hi-hats on 8th notes make double tempo look as strong as the real one. A soft genre prior (typical BPM per genre, one octave wide) breaks near-ties. A 3:2 "cousin" tempo can never win.
+3. **Beats.** librosa's beat tracker follows that tempo. Each beat is snapped to the strongest onset within ±46 ms. Beats before the music starts are dropped, and the list is regularised (a missed beat is filled in, a doubled one removed) so every 4th beat stays a downbeat.
+4. **Downbeats.** Assuming 4/4, the bar phase is the one whose beats carry the strongest low-end (kick + bass) accents. If the tracker locked onto the backbeat (snares on 2 and 4, common at half tempo), the grid shifted by half a beat carries clearly stronger kicks and is used instead. Each downbeat is then moved from frame resolution (23 ms) onto the actual transient: the sharpest 2 ms energy rise within ±60 ms. On synthetic tracks downbeats land within 1 ms.
+5. **Key.** Chroma (CQT) of everything except the drums, correlated with the **Albrecht & Shanahan (2013)** major/minor profiles. These are fit to pop/rock and weigh the third much more than the classic Krumhansl–Kessler profiles, which called minor songs major whenever the bass doubled the root. On the synthetic tests, A minor, C major and D minor are all detected correctly with these profiles (Krumhansl–Kessler got both minors wrong).
+6. **Candidates.** Every 4-bar and 8-bar window that starts on a downbeat and ends on one.
+7. **Features** per candidate, each 0–1:
+
+   | Feature | What it measures |
+   |---|---|
+   | `drums`, `bass`, `guitar`, `vocals` | how present the stem is, relative to its own loudest moments in the song |
+   | `piano` | same, × 0.6: the piano stem is the model's least reliable and often leaks |
+   | `harmony` | the two strongest of guitar / piano / other |
+   | `drums_iso` | how much of the window's energy is drums ("isolated drums"); measured, not weighted by any genre |
+   | `bed` | music to build on: the strongest of guitar / piano / other presence, or 0.8 × bass (used by the loopability gate) |
+   | `low_vocals` | 1 − the vocals' share of the window's energy |
+   | `repetition` | how many other places in the song have the same material (bar-by-bar chroma + rhythm similarity ≥ 0.9), plus how close the best match is |
+   | `seam` | does the loop's end flow back into its start as naturally as the song flows on? (similarity of the bar after the loop to its first bar, of the bar before it to its last bar, and energy continuity across the seam) |
+   | `steadiness` | 1 − variation of bar energy inside the window |
+   | `energy` / `calm` | loudness vs the song's loud parts / its opposite |
+   | `tight` | share of onset energy that lands on the 16th-note grid |
+
+8. **Score** = 100 × Σ(weight × feature) / Σ(weights) for the genre, × the **loopability gate**. The top candidates that don't overlap by more than half are returned, best first.
+
+   Every genre looks for **a sample to build a new song on**: a musical bed (chords, keys, guitar, synths, bass) that loops cleanly, under which the producer adds their own drums. The genre sets the flavour of that bed. A drum break or a vocal line on its own is not a sample to build on.
+
+   The gate (`loopability()` in `find_loop.py`) needs two things. The window must flow back into its own start: `seam` gets no credit at 0.4 and full credit at 0.65. And it must carry music: `bed`, the strongest of guitar / piano / other, or 0.8 × bass, gets no credit at 0.15 and full credit at 0.35. Separation bleed alone reaches about 0.1. The gate scales the score between 0.25 and 1, so a window that jumps at the seam, or where only vocals or drums play, never wins while a real loop exists. `is_loopable()` is the pass/fail version the AI step uses.
+
+### Genre weights
+
+| Genre | Weights |
+|---|---|
+| HIP_HOP | harmony 3, seam 3, low_vocals 2.5, bass 2, repetition 2, steadiness 1 |
+| RNB | harmony 3, seam 2.5, low_vocals 2, bass 1.5, repetition 1.5, steadiness 0.5, calm 0.5 |
+| LOFI | harmony 3, seam 3, low_vocals 2, steadiness 1.5, piano 1, repetition 1, calm 1 |
+| POP | repetition 3, harmony 2.5, seam 2.5, energy 1.5, bass 1, low_vocals 1 |
+| ELECTRONIC | seam 2.5, harmony 2, tight 2, steadiness 2, repetition 2, bass 1.5, low_vocals 1.5, energy 1 |
+| ROCK | guitar 3, seam 2.5, bass 1.5, energy 1.5, low_vocals 1.5, repetition 1 |
+| JAZZ | piano 2, bass 2, harmony 2, seam 2, low_vocals 1.5, repetition 0.5, calm 0.5 |
+| OTHER | seam 2, harmony 1.5, bass 1, repetition 1, low_vocals 1, steadiness 1, energy 0.5 |
+
+The weights live in `WEIGHTS` in `find_loop.py`. They're a reasonable first guess, not tuned on user data. Adjust them once you can see which loops people keep.
+
+### Suggested mix
+
+Each pick comes with a starting level per stem (`MIX_PROFILE`): the bed full, lead vocals muted (Pop keeps the hook at 0.4 as a chop), and the original drums muted (Hip-Hop, R&B, Lo-Fi) or low (0.3–0.4 elsewhere), because the producer brings their own drums. Stems that are nearly silent in the loop are muted on top of that. When the AI decides, it sets these levels itself. The result page starts from them and the producer changes any of them.
+
+9. **Explanation.** Leads with the music in the loop, then the strongest other trait (no LLM). Example: *"This section repeats 3 times and has rich chords to build on and almost no vocals in the way, a strong Hip-Hop pick."* Plus 2–4 short bullets such as "Loops cleanly: no jump at the seam".
+
+## The AI decision (`loop_agent.py`)
+
+After `find_loop`, an AI agent makes the call. Two providers run the same agent, with the same system prompt, the same four tools and the same `choose_loop` contract. Only the API loop differs:
+
+| Provider | Model | How |
+|---|---|---|
+| Gemini | `gemini-3.8-flash` (`GEMINI_MODEL`), on the free tier | `google-genai` SDK, `generate_content` with function declarations; Sonoscope runs the tool loop itself (automatic function calling is off), thinking level `LOW` for quick turns. If it's overloaded, too slow or out of quota (HTTP 503, 504, 429, 404), the conversation starts over on `gemini-3.6-flash`, then `gemini-3.5-flash-lite` (`GEMINI_FALLBACK_MODELS`, also free) |
+| Claude | `claude-opus-5-5` (`CLAUDE_MODEL`) | Anthropic SDK tool runner, effort `medium` |
+
+The tools:
+
+| Tool | What the model gets |
+|---|---|
+| `song_overview` | the arrangement bar by bar: time, a section letter (bars with the same chords, rhythm and stems share a letter), energy, each stem's presence |
+| `list_candidates` | the 10 strongest non-overlapping windows by the rule-based score, with their measurements |
+| `inspect_window` | any 4- or 8-bar window in detail, bar by bar, and where its material repeats |
+| `choose_loop` | the decision: the window, a headline and 2–4 reasons for the producer, a 0–100 genre match, a level per stem with notes, up to two alternatives |
+
+`LoopAgentTools` holds the tool logic, independent of the provider. Tool results go back as text (JSON for structured results). For Gemini, `LoopAgentTools.call(name, args)` dispatches a function call. It turns whole-number floats such as `9.0` back into integers, and returns bad or missing arguments as an `Error: …` text the model can correct. `choose_loop` validates the decision the same way for both providers. The Gemini declarations live in `TOOL_SPECS`, and a test checks they match the Claude tools' parameters.
+
+The system prompt tells the model what producers of the chosen genre look for, how to read each measurement, and to write for a beatmaker (no raw numbers, no claims of having listened). A decision usually takes 4–6 round trips, about 20–60 s. The loop stops at 12 turns (`MAX_TURNS`) and 150 s in total. If Gemini answers in plain text instead of calling a tool, it is told once per turn to call `choose_loop`.
+
+**Which provider decides.**
+
+1. `SONOSCOPE_AI=off` (or `0`, `false`, `no`): no AI, the rules decide.
+2. `SONOSCOPE_AI_PROVIDER=gemini` or `claude` forces one. Forcing Gemini without a key falls back to the rules and says so.
+3. Otherwise, if `GEMINI_API_KEY` is set (not blank), Gemini decides.
+4. Otherwise, if the Anthropic SDK finds credentials (`ANTHROPIC_API_KEY`, or a profile from `ant auth login`), Claude decides. This is checked locally, without an API call.
+5. Otherwise the rules decide.
+
+**Credentials.** Put the keys in `server/.env` (the server passes its environment to Python) and restart the server. Get a free Gemini key at [aistudio.google.com/apikey](https://aistudio.google.com/apikey). The key is sent only as a request header and never ends up in `result.json` or the logs: any error text that might contain a key is redacted. Each analysis or re-score makes one agent run.
+
+**Fallback.** Without credentials, on any API error, after 150 s, or with `SONOSCOPE_AI=off`, the rule-based pick is kept. The analysis never fails because of the AI step. `result.decided_by` says which way it went:
+
+```jsonc
+"decided_by": {"kind": "ai", "provider": "gemini", "model": "gemini-3.8-flash", "steps": ["Read the song's arrangement: …", "Inspected bars 17-24 (0:41.20)", "Chose bars 17-24"]}
+"decided_by": {"kind": "rules", "why": "Gemini's free-tier quota or rate limit is used up; try again in a minute (daily limits reset at midnight Pacific time)"}
+```
+
+`model` is the model that actually answered, as the API reports it. The `why` texts for Gemini:
+
+| Situation | `why` |
+|---|---|
+| No credentials at all | No AI credentials: set GEMINI_API_KEY (…) or ANTHROPIC_API_KEY in server/.env |
+| Gemini forced, no key | SONOSCOPE_AI_PROVIDER=gemini but GEMINI_API_KEY isn't set (…) |
+| Wrong or expired key | Gemini rejected the API key (check GEMINI_API_KEY; …) |
+| 429, quota or rate limit | Gemini's free-tier quota or rate limit is used up; try again in a minute (…) |
+| 403, 404 | Gemini refused the API key (…) / The Gemini model … isn't available to this API key |
+| 5xx | Gemini is having trouble right now (HTTP 503); try again shortly |
+| No network, timeout | Couldn't reach Gemini (network or timeout) |
+| No `choose_loop` in 12 turns, or 150 s used up | Gemini didn't settle on a loop / Gemini ran out of time |
+
+On HTTP 500, 502 and 503 the same model gets one quick retry first; each attempt gets at most half of the remaining time, so the whole step stays within 150 s. The Claude request opts into server-side refusal fallbacks (`fallbacks: "default"`), so if a safety classifier ever declined, the API would retry on a fallback model.
+
+The result page shows who decided ("Chosen by Gemini" or "Chosen by Claude", with the model in the tooltip), "How Gemini decided" with the steps, and "Mixed by Gemini" over the mix notes. `decided_by.provider` drives these labels. Results from before Gemini support have no `provider`; the UI reads them as Claude.
+
+## Return format (contract for the UI and the database)
+
+`find_loop()` returns, and `analyze.py` writes to `result.json`:
+
+```jsonc
+{
+  "bpm": 92.0,                 // tempo of the bar grid
+  "key": "A minor",            // tonic uses ♯/♭, e.g. "C♯ minor", "B♭ major"; "unknown" if no pitched content
+  "genre": "HIP_HOP",          // Prisma Genre value
+  "duration": 272.4,           // seconds (the clip's length when --clip is used)
+  "best": {
+    "start": 81.3,             // seconds, on a downbeat
+    "end": 123.0,              // seconds, on a downbeat
+    "bars": 4,                 // 4 or 8
+    "score": 94,               // 0–100, how well it fits the genre
+    "repeats": 6,              // times this material occurs in the song (1 = only here)
+    "reason": "This section repeats 6 times and has …, a strong Hip-Hop pick.",
+    "reasons": ["Loops cleanly: no jump at the seam", "Low vocal bleed"],
+    "loop_stems": ["DRUMS", "BASS"]   // Prisma StemType values that carry the loop, loudest first
+  },
+  "candidates": [ /* up to top_k (3) items like `best`, best first; candidates[0] == best */ ],
+  "decided_by": { "kind": "ai", "provider": "gemini", "model": "…", "steps": ["…"] }   // or { "kind": "rules", "why": "…" }; set by analyze.py
+}
+```
+
+When an AI decided, `best.reason`, `reasons`, `score` (its 0–100 genre match), `mix` and `mix_notes` are the model's; `start`, `end`, `beats` and `loop_stems` are always measured.
+
+`analyze.py` adds `"files"` (absolute paths of the WAVs). The server strips it and returns URLs instead.
+
+Mapping onto Prisma `Sonofile`: `loopStart` = `best.start`, `loopEnd` = `best.end`, `reason` = `best.reason`, `loopStems` = `best.loop_stems`, `genre` = `genre`.
+
+## `analyze.py` output
+
+Into `--out`: `result.json`, `loop.wav` (cut from the mix), `loop_mix.wav`, `loop_<stem>.wav` for each stem, and the six full `<stem>.wav`.
+
+`loop_mix.wav` is the finished sample: the loop's six stems summed at `best.mix` (the AI's levels, or the genre default when the rules decided), the same levels the result page starts from. It is peak-normalised to -1 dBFS, with at most +12 dB of boost so a quiet mix doesn't turn separation bleed up. `files.loop_mix` gives its path. Loops are cut sample-accurately at `start`/`end`, 16-bit, at the song's sample rate. Either everything is written or nothing is: on any error, timeout or SIGTERM, partial output is removed (and separate.py stops Demucs).
+
+With `--json`, one line per stage on stdout:
+
+```jsonc
+{"stage": "separating", "label": "Separating stems"}
+{"stage": "beats",      "label": "Mapping repetition"}
+{"stage": "scoring",    "label": "Scoring loops"}
+{"stage": "matching",   "label": "Matching Hip-Hop"}
+{"stage": "deciding",   "label": "AI choosing the loop"}
+{"stage": "done", "runtime_s": 64.2, "result": { … }}      // or:
+{"stage": "error", "error": {"type": "UnsupportedGenreError", "message": "…"}}
+```
+
+The Processing page shows four steps: separating, mapping, measuring (scoring + matching) and the AI decision.
+
+## API (`/api/analyze`)
+
+| | |
+|---|---|
+| `POST /api/analyze?genre=HIP_HOP&clip=30&device=auto` | Body: the raw audio file. Headers: `Content-Type: application/octet-stream`, `X-Filename: song.mp3`. Returns 202 with the job. 400 for a bad genre/clip/device, 409 if a separation or analysis is already running, 503 if the Python env is missing. |
+| `GET /api/analyze/:id` | `{ id, status: running\|done\|error, stage, stageLabel, fileName, genre, clipSeconds, device, elapsedSeconds, runtimeSeconds, result \| null, files \| null, error \| null }`. Poll until `status !== "running"`. |
+| `GET /api/analyze/:id/:file.wav` | `loop`, `<stem>` or `loop_<stem>`, e.g. `loop.wav`, `drums.wav`, `loop_drums.wav`. |
+| `DELETE /api/analyze/:id` | Stops the job (Demucs included) and deletes its files. |
+
+`files` = `{ loop: url, stems: { vocals: url, … }, loopStems: { vocals: url, … } }`.
+
+The upload must be sent as `application/octet-stream`. `app.ts` installs a global form parser with a 100 KB limit, and a form-encoded upload is rejected before it reaches the route.
+
+Lifecycle, same as `/api/stems`: jobs live in memory; files are in `$TMPDIR/sonoscope-analyze-<PORT>/`. The upload is deleted as soon as the job ends; everything else on `DELETE`, after 1 hour, or when the server restarts. Stems and analyze share one lock, because both run Demucs: only one heavy job at a time. Stopping the server (Ctrl-C, or `tsx watch` restarting) stops running jobs too.
+
+## Runtime
+
+Measured on an Apple M3 Pro, CPU:
+
+| | Song | Time |
+|---|---|---|
+| Analysis alone (`find_loop`) | 2:43 song | 1.2–2.7 s |
+| Analysis alone (`find_loop`) | 2:57 song | 1.4–1.5 s |
+| Full `analyze.py`, 30 s clip | 2:43 song | 16.8 s |
+| Full `analyze.py`, full song | 2:43 song | 64.2 s |
+
+Separation is ~95% of the time; see "Runtime" above for GPU options.
+
+## Known limits
+
+- **4/4 only.** Waltzes and odd meters get 4-beat "bars" that don't line up with the music.
+- **Half/double tempo is ambiguous** for some beats. A 140 BPM trap beat may read as 70, and 170 as 85. Loops still start on real downbeats; a "4-bar" loop at half tempo is 8 bars at full tempo. The genre prior decides near-ties.
+- **The piano stem is unreliable** (see above), so piano is down-weighted everywhere. Jazz and Lo-Fi picks lean on it the most.
+- **Key** is a single key for the whole song. Modulating songs get the dominant key.
+- **The AI decides from measurements, not sound.** It sees which stems play, how loud, what repeats and how clean the seam is, but not timbre or vibe.
+- **Weights are hand-set**, not learned (they drive the shortlist and the fallback pick). The synthetic tests check that genre changes the pick in the intended direction, not that the pick is musically "the best". Listening tests with real producers are the real check.
+- Songs with long silent intros or free-time sections can get fewer candidates.
+
+## Loop detection tests
+
+`tests/test_find_loop.py` (part of `pytest tests`) uses synthetic multitracks from `tests/synth.py` with a known tempo, key and downbeats:
+- 92 BPM in A minor: BPM within ±1, key exact, every candidate starts on a downbeat (±50 ms; in practice ±1 ms), lengths exactly 4/8 bars (±1%), candidates don't overlap; plus 75, 100 and 124 BPM
+- a drums-then-chords song: Hip-Hop picks the drum half, R&B the chord half
+- every named error: unsupported genre, missing stem / missing file / corrupt file, length and sample-rate mismatch, too short, silence (no beat), timeout
+- `analyze.py --json`: the five stages in order, the exact set of files, loop WAVs exactly `end − start` long; a bad genre fails before separation and writes nothing; missing input; `--timeout` leaves nothing; SIGTERM stops Demucs and leaves nothing
+- `SONOSCOPE_TEST_AUDIO=song.mp3` adds a real-song run that prints the result
+
+`tests/test_loop_agent.py` covers the agent without calling the API (`tests/conftest.py` sets `SONOSCOPE_AI=off`): the tools' output, section letters, input validation, how a decision replaces the rule-based pick (clamping, overlapping alternatives dropped, beat grid kept), the fallbacks, and the real decorated tools driven by a scripted runner.

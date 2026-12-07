@@ -1,0 +1,105 @@
+import express, { Router } from 'express'
+import {
+  GENRES,
+  RescoreError,
+  deleteJob,
+  describeJob,
+  filePath,
+  getJob,
+  isPythonReady,
+  normalizeGenre,
+  rescoreJob,
+  startJob,
+} from '../services/analyze.services.js'
+import { HeavyJobBusyError } from '../services/heavy-job.js'
+
+// POST   /api/analyze?genre=HIP_HOP&clip=30&device=auto   body: raw audio bytes, header X-Filename
+// GET    /api/analyze/:id                                  job status + stage (poll until status !== "running")
+// POST   /api/analyze/:id/rescore?genre=RNB                re-pick the loop for another genre (seconds)
+// GET    /api/analyze/:id/:file.wav                        loop, mix, <stem> or loop_<stem>
+// DELETE /api/analyze/:id                                  cancel/remove the job and its files
+
+const router = Router()
+const DEVICES = new Set(['auto', 'cpu', 'cuda', 'mps'])
+
+router.post('/', express.raw({ type: () => true, limit: '100mb' }), async (req, res) => {
+  if (!isPythonReady()) {
+    res.status(503).json({
+      error: { type: 'NotInstalled', message: 'Analyzer not installed. See stems/README.md (create stems/.venv).' },
+    })
+    return
+  }
+  const fileName = decodeURIComponent(req.header('x-filename') ?? '')
+  if (!fileName || !Buffer.isBuffer(req.body) || req.body.length === 0) {
+    res.status(400).json({ error: { type: 'BadRequest', message: 'Send the audio file as the body with an X-Filename header.' } })
+    return
+  }
+  const genre = normalizeGenre(String(req.query.genre ?? ''))
+  if (!genre) {
+    res.status(400).json({ error: { type: 'BadRequest', message: `genre must be one of ${GENRES.join(', ')}` } })
+    return
+  }
+  const clip = req.query.clip ? Number(req.query.clip) : null
+  if (clip !== null && !(clip > 0)) {
+    res.status(400).json({ error: { type: 'BadRequest', message: 'clip must be a positive number of seconds' } })
+    return
+  }
+  const device = String(req.query.device ?? 'auto')
+  if (!DEVICES.has(device)) {
+    res.status(400).json({ error: { type: 'BadRequest', message: `device must be one of ${[...DEVICES].join(', ')}` } })
+    return
+  }
+
+  try {
+    const job = await startJob({ data: req.body, fileName, genre, clipSeconds: clip, device })
+    res.status(202).json(describeJob(job))
+  } catch (err) {
+    if (err instanceof HeavyJobBusyError) {
+      res.status(409).json({ error: { type: 'Busy', message: err.message } })
+      return
+    }
+    throw err
+  }
+})
+
+router.post('/:id/rescore', async (req, res) => {
+  const genre = normalizeGenre(String(req.query.genre ?? ''))
+  if (!genre) {
+    res.status(400).json({ error: { type: 'BadRequest', message: `genre must be one of ${GENRES.join(', ')}` } })
+    return
+  }
+  try {
+    res.json(describeJob(await rescoreJob(req.params.id, genre)))
+  } catch (err) {
+    if (err instanceof RescoreError) {
+      const status = err.type === 'NotFound' ? 404 : err.type === 'Busy' || err.type === 'NotReady' ? 409 : 500
+      res.status(status).json({ error: { type: err.type, message: err.message } })
+      return
+    }
+    throw err
+  }
+})
+
+router.get('/:id', (req, res) => {
+  const job = getJob(req.params.id)
+  if (!job) {
+    res.status(404).json({ error: { type: 'NotFound', message: 'Job not found (it may have expired).' } })
+    return
+  }
+  res.json(describeJob(job))
+})
+
+router.get('/:id/:file.wav', (req, res) => {
+  const file = filePath(req.params.id, req.params.file)
+  if (!file) {
+    res.status(404).json({ error: { type: 'NotFound', message: 'File not found.' } })
+    return
+  }
+  res.sendFile(file)
+})
+
+router.delete('/:id', async (req, res) => {
+  res.status((await deleteJob(req.params.id)) ? 204 : 404).end()
+})
+
+export default router
