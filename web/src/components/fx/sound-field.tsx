@@ -107,9 +107,11 @@ type Props = {
   speed?: number;
   /** Vertical centre of the traces, -0.5 (bottom) … 0.5 (top). */
   focus?: number;
+  /** Positioning; fills the viewport by default. */
+  className?: string;
 };
 
-export function SoundField({ intensity = 1, speed = 1, focus = 0 }: Props) {
+export function SoundField({ intensity = 1, speed = 1, focus = 0, className = "fixed inset-0" }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const target = useRef({ intensity, speed, focus });
 
@@ -151,7 +153,7 @@ export function SoundField({ intensity = 1, speed = 1, focus = 0 }: Props) {
 
     const resize = () => {
       renderer.dpr = scale;
-      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setSize(el.clientWidth || window.innerWidth, el.clientHeight || window.innerHeight);
       gl.canvas.style.width = "100%";
       gl.canvas.style.height = "100%";
       program.uniforms.uRes.value = [gl.drawingBufferWidth, gl.drawingBufferHeight];
@@ -216,7 +218,7 @@ export function SoundField({ intensity = 1, speed = 1, focus = 0 }: Props) {
     <div
       ref={host}
       aria-hidden
-      className="pointer-events-none fixed inset-0 bg-[radial-gradient(80%_60%_at_50%_0%,#1a1630,transparent),radial-gradient(60%_50%_at_80%_100%,#2a1a24,transparent)]"
+      className={`pointer-events-none ${className}`}
     />
   );
 }
