@@ -90,26 +90,26 @@ def test_decision_replaces_the_rule_pick(analysed):
     result, _ = analysed
     t = tools(analysed)
     mix = {**FULL_MIX, "vocals": 0.0, "piano": 1.7}
-    ok = t.choose_loop(7, 8, "Chords and bass with the drums out: flip it.", ["Clean harmonic stretch", "Repeats"],
+    ok = t.choose_loop(9, 4, "Chords and bass with the drums out: flip it.", ["Clean harmonic stretch", "Repeats"],
                        140, mix, ["Vocals off"], [{"start_bar": 1, "bars": 8, "why": "The drum break.", "match_score": 70},
                                                   {"start_bar": 11, "bars": 4, "why": "Overlaps, dropped.", "match_score": 60}])
     assert ok.startswith("Recorded")
     out = t.apply("claude-opus-5-5")
 
     best = out["best"]
-    window = next(c for c in analysed[1]["candidates"] if (c["bar"], c["bars"]) == (6, 8))
-    assert best["start"] == round(window["start"], 3) and best["bars"] == 8
+    window = next(c for c in analysed[1]["candidates"] if (c["bar"], c["bars"]) == (8, 4))
+    assert best["start"] == round(window["start"], 3) and best["bars"] == 4
     assert best["reason"] == "Chords and bass with the drums out: flip it."
     assert best["reasons"] == ["Clean harmonic stretch", "Repeats"]
     assert best["score"] == 100  # clamped
     assert best["mix"]["vocals"] == 0.0 and best["mix"]["piano"] == 1.0  # clamped
-    assert len(best["beats"]) == 32  # the measured beat grid is kept
+    assert len(best["beats"]) == 16  # the measured beat grid is kept
 
     assert out["candidates"][0] == best
     # The drum break isn't loopable material to build on, and the other one overlaps: both dropped.
     assert all(c["reason"] not in ("The drum break.", "Overlaps, dropped.") for c in out["candidates"])
     assert len(out["candidates"]) <= 3
-    assert out["decided_by"]["kind"] == "ai" and out["decided_by"]["steps"][-1] == "Chose bars 7-14"
+    assert out["decided_by"]["kind"] == "ai" and out["decided_by"]["steps"][-1] == "Chose bars 9-12"
     assert result.get("decided_by") is None  # the original result isn't mutated
 
 
@@ -155,7 +155,7 @@ def test_runner_plumbing(analysed, monkeypatch):
         ("choose_loop", {"start_bar": 9, "bars": 4, "headline": "Chords and bass on loop: build on it.",
                          "reasons": ["Keys and bass", "Loops cleanly"], "match_score": 88,
                          "mix": {**FULL_MIX, "vocals": 0, "drums": 0}, "mix_notes": ["Drums off: add yours"],
-                         "alternatives": [{"start_bar": 6, "bars": 4, "why": "Where the chords come in.",
+                         "alternatives": [{"start_bar": 12, "bars": 4, "why": "The same chords, one bar later.",
                                            "match_score": 61}]}),
     ]
     seen: dict = {}
@@ -181,7 +181,7 @@ def test_runner_plumbing(analysed, monkeypatch):
     assert out["decided_by"]["kind"] == "ai" and out["decided_by"]["provider"] == "claude"
     assert out["best"]["reason"] == "Chords and bass on loop: build on it." and out["best"]["score"] == 88
     assert out["best"]["mix"]["drums"] == 0
-    assert out["candidates"][1]["reason"] == "Where the chords come in."
+    assert out["candidates"][1]["reason"] == "The same chords, one bar later."
     assert len(out["decided_by"]["steps"]) == 4  # the failed inspect isn't a step
 
     # Gemini gets the same tools: same names, parameters and required arguments as Claude's.
@@ -303,7 +303,7 @@ def test_gemini_plumbing(analysed, monkeypatch):
     choice = {"start_bar": 9.0, "bars": 4.0, "headline": "Chords and bass on loop: build on it.",
               "reasons": ["Keys and bass", "Loops cleanly"], "match_score": 88.0,
               "mix": {**FULL_MIX, "vocals": 0, "drums": 0.2}, "mix_notes": ["Drums low: add yours"],
-              "alternatives": [{"start_bar": 6, "bars": 4, "why": "Where the chords come in.", "match_score": 61}]}
+              "alternatives": [{"start_bar": 12, "bars": 4, "why": "The same chords, one bar later.", "match_score": 61}]}
     fake = FakeGemini([
         _gemini_reply(types.Part.from_text(text="Let me think about it.")),         # no call: gets nudged
         _gemini_reply(_call("song_overview"), _call("list_candidates", bars=4.0)),  # parallel calls
@@ -318,7 +318,7 @@ def test_gemini_plumbing(analysed, monkeypatch):
     assert len(out["decided_by"]["steps"]) == 4  # overview, shortlist, one good inspect, choice
     assert out["best"]["reason"] == "Chords and bass on loop: build on it." and out["best"]["score"] == 88
     assert out["best"]["mix"]["vocals"] == 0.0 and out["best"]["mix"]["drums"] == 0.2
-    assert out["candidates"][1]["reason"] == "Where the chords come in."
+    assert out["candidates"][1]["reason"] == "The same chords, one bar later."
     assert out["best"]["beats"] == result["candidates"][0]["beats"] or len(out["best"]["beats"]) == 16
 
     assert len(fake.requests) == 4  # stops as soon as choose_loop is recorded

@@ -79,10 +79,11 @@ export async function api<T>(path: string, { method = "GET", body, auth = true }
     res = await fetch(`/api${path}`, {
       method,
       headers: {
-        "Content-Type": "application/json",
+        // FormData sets its own multipart Content-Type (with the boundary).
+        ...(body instanceof FormData ? {} : { "Content-Type": "application/json" }),
         ...(tokens ? { Authorization: `Bearer ${tokens.accessToken}` } : {}),
       },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(body === undefined ? {} : { body: body instanceof FormData ? body : JSON.stringify(body) }),
     });
   } catch {
     throw new ApiError(0, UNREACHABLE);

@@ -1,15 +1,143 @@
-import { useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { AnimatePresence, motion, useAnimationFrame, useMotionValue, type MotionValue, type Variants } from "motion/react";
 import Menu from "@mui/material/Menu";
 import MenuItem from "@mui/material/MenuItem";
-import { ArrowDownWideNarrow, Check, Plus, Search, SearchX, X } from "lucide-react";
+import Tooltip from "@mui/material/Tooltip";
+import { ArrowDownWideNarrow, Check, CircleAlert, Download, Library, Plus, Search, SearchX, Trash2, X } from "lucide-react";
 import { Waveform } from "../../components/waveform";
 import { Footer } from "../../components/shell";
-import { EqBars, Eyebrow, Num, PlayButton, Serif } from "../../components/ui";
+import { EqBars, Eyebrow, KeyName, Num, PlayButton, Serif } from "../../components/ui";
 import { btn } from "../../lib/styles";
-import { demoWave, fakeLibrary, formatTime, type LibraryItem } from "../../lib/sonoscope";
+import { demoWave, formatTime, genreColor, palette } from "../../lib/sonoscope";
 import { fadeUp, press, spring, stagger } from "../../lib/motion";
+import { deleteLoop, genreLabel, listLoops, type SavedLoop } from "../../lib/library-api";
+
+/** A saved loop as the cards show it. */
+type Item = SavedLoop & { genreName: string; color: string; added: string; savedAt: number };
+
+function toItem(x: SavedLoop): Item {
+  const genreName = genreLabel(x.genre);
+  const savedAt = new Date(x.createdAt).getTime();
+  return { ...x, genreName, color: genreColor[genreName] ?? palette.mint, added: ago(savedAt), savedAt };
+}
+
+/** "Today", "Yesterday", "3 days ago", "2 weeks ago", or the date. */
+function ago(t: number) {
+  const days = Math.floor((Date.now() - t) / 86_400_000);
+  if (days <= 0) return "Today";
+  if (days === 1) return "Yesterday";
+  if (days < 7) return `${days} days ago`;
+  if (days < 28) return `${Math.floor(days / 7)} week${days < 14 ? "" : "s"} ago`;
+  return new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+}
+
+/** Bars on a card's waveform: more and the 2 px gaps leave them no width. */
+const CARD_BARS = 56;
+
+/** Resample a waveform to n bars, keeping each slice's peak. */
+function fit(peaks: number[], n: number) {
+  if (peaks.length <= n) return peaks;
+  return Array.from({ length: n }, (_, i) => {
+    const a = Math.floor((i / n) * peaks.length);
+    const b = Math.max(a + 1, Math.floor(((i + 1) / n) * peaks.length));
+    return Math.max(...peaks.slice(a, b));
+  });
+}
+
+/** Cloudinary serves a file as a download with fl_attachment. */
+const downloadUrl = (url: string, name: string) =>
+  url.replace("/upload/", `/upload/fl_attachment:${encodeURIComponent(name.replace(/[^\w -]+/g, "").trim() || "loop")}/`);
+
+/** A WAV's sample rate, from its fmt chunk; null if it isn't a WAV. */
+function wavRate(data: ArrayBuffer): number | null {
+  const v = new DataView(data);
+  const tag = (o: number) => String.fromCharCode(v.getUint8(o), v.getUint8(o + 1), v.getUint8(o + 2), v.getUint8(o + 3));
+  if (data.byteLength < 12 || tag(0) !== "RIFF" || tag(8) !== "WAVE") return null;
+  for (let o = 12; o + 8 <= data.byteLength; ) {
+    const size = v.getUint32(o + 4, true);
+    if (tag(o) === "fmt " && o + 16 <= data.byteLength) return v.getUint32(o + 12, true);
+    o += 8 + size + (size & 1);
+  }
+  return null;
+}
+
+/**
+ * Gapless looped preview of saved samples: each is decoded once, then played
+ * by a looping AudioBufferSourceNode (an <audio loop> leaves a gap at the seam).
+ */
+function usePreview() {
+  const ctx = useRef<AudioContext | null>(null);
+  const cache = useRef(new Map<string, Promise<ArrayBuffer>>());
+  const node = useRef<{ src: AudioBufferSourceNode; at: number; length: number } | null>(null);
+  const [loading, setLoading] = useState<string | null>(null);
+
+  const seq = useRef(0); // the latest play/stop: a slow load mustn't start after a newer click
+  const stop = useCallback(() => {
+    seq.current++;
+    node.current?.src.stop();
+    node.current = null;
+  }, []);
+
+  const play = useCallback(
+    async (id: string, url: string) => {
+      stop();
+      const token = seq.current;
+      setLoading(id);
+      try {
+        let bytes = cache.current.get(id);
+        if (!bytes) {
+          bytes = fetch(url).then((r) => {
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            return r.arrayBuffer();
+          });
+          cache.current.set(id, bytes);
+          bytes.catch(() => cache.current.delete(id));
+        }
+        const data = await bytes;
+        // Decode at the file's own rate: resampling a standalone loop smears
+        // its first and last samples, and that smear is a tick at every wrap.
+        // (The context resamples the output stream instead, continuously.)
+        const rate = wavRate(data);
+        if (!ctx.current || (rate && ctx.current.sampleRate !== rate)) {
+          void ctx.current?.close();
+          ctx.current = rate ? new AudioContext({ sampleRate: rate }) : new AudioContext();
+        }
+        const ac = ctx.current;
+        if (ac.state === "suspended") await ac.resume();
+        const buffer = await ac.decodeAudioData(data.slice(0));
+        if (token !== seq.current) return false;
+        const src = ac.createBufferSource();
+        src.buffer = buffer;
+        src.loop = true;
+        src.connect(ac.destination);
+        src.start();
+        node.current = { src, at: ac.currentTime, length: buffer.duration };
+        return true;
+      } catch {
+        return false;
+      } finally {
+        setLoading((l) => (l === id ? null : l));
+      }
+    },
+    [stop],
+  );
+
+  /** How far into the loop playback is, 0-1. */
+  const progress = useCallback(() => {
+    const n = node.current;
+    const ac = ctx.current;
+    if (!n || !ac || !n.length) return 0;
+    return ((ac.currentTime - n.at) % n.length) / n.length;
+  }, []);
+
+  useEffect(() => () => {
+    stop();
+    void ctx.current?.close();
+  }, [stop]);
+
+  return { play, stop, progress, loading };
+}
 
 const card: Variants = {
   hidden: { opacity: 0, y: 10 },
@@ -21,8 +149,8 @@ const card: Variants = {
   exit: { opacity: 0, transition: { duration: 0.15 } },
 };
 
-const sorts: { id: string; label: string; fn: (a: LibraryItem, b: LibraryItem) => number }[] = [
-  { id: "recent", label: "Recently added", fn: (a, b) => a.age - b.age },
+const sorts: { id: string; label: string; fn: (a: Item, b: Item) => number }[] = [
+  { id: "recent", label: "Recently added", fn: (a, b) => b.savedAt - a.savedAt },
   { id: "bpm", label: "Tempo (BPM)", fn: (a, b) => a.bpm - b.bpm },
   { id: "title", label: "Title A–Z", fn: (a, b) => a.title.localeCompare(b.title) },
 ];
@@ -30,26 +158,42 @@ const sorts: { id: string; label: string; fn: (a: LibraryItem, b: LibraryItem) =
 function LoopCard({
   item,
   playing,
+  loading,
   pos,
   onToggle,
+  onDelete,
 }: {
-  item: LibraryItem;
+  item: Item;
   playing: boolean;
+  loading: boolean;
   pos: MotionValue<number>;
   onToggle: () => void;
+  onDelete: () => Promise<void>;
 }) {
-  const i = fakeLibrary.indexOf(item);
   const start = (item.start / item.duration) * 100;
   const end = (item.end / item.duration) * 100;
   const c = item.color;
+  const bars = useMemo(() => (item.peaks.length ? fit(item.peaks, CARD_BARS) : demoWave(item.title.length, CARD_BARS)), [item]);
+  // Delete asks once: the first click arms it, the second (within 3 s) deletes.
+  const [armed, setArmed] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  useEffect(() => {
+    if (!armed) return;
+    const t = setTimeout(() => setArmed(false), 3000);
+    return () => clearTimeout(t);
+  }, [armed]);
+  const name = `${item.title.replace(/\.[^.]+$/, "")} - ${item.bars}-bar loop`;
 
   return (
-    <div className="glass group flex h-full flex-col overflow-hidden rounded-2xl transition-colors hover:border-white/[.14]">
+    <motion.div
+      animate={{ opacity: deleting ? 0.4 : 1 }}
+      className="glass group flex h-full flex-col overflow-hidden rounded-2xl transition-colors hover:border-white/[.14]"
+    >
       <div className="relative border-b border-white/[.06] bg-white/[.015] px-4 pb-14 pt-6">
         <Waveform
           compact
           framed={false}
-          bars={demoWave(i + 3, 56)}
+          bars={bars}
           start={start}
           end={end}
           color={c}
@@ -63,40 +207,86 @@ function LoopCard({
           )}
           {formatTime(item.start)} – {formatTime(item.end)}
         </span>
-        <div className="absolute bottom-3 right-3 z-10">
-          <PlayButton
-            playing={playing}
-            onClick={onToggle}
-            label={`${playing ? "Pause" : "Play"} ${item.title}`}
-            size={38}
-            color={c}
-          />
+        <div className="absolute bottom-3 right-3 z-10 flex items-center gap-1.5">
+          <Tooltip title="Download WAV">
+            <a
+              href={downloadUrl(item.sample, name)}
+              aria-label={`Download ${item.title}`}
+              className="grid size-8 place-items-center rounded-full text-paper/45 opacity-0 transition-[opacity,color,background-color] hover:bg-white/[.08] hover:text-paper focus-visible:opacity-100 group-hover:opacity-100"
+            >
+              <Download size={14} />
+            </a>
+          </Tooltip>
+          <Tooltip title={armed ? "Click again to delete" : "Delete"}>
+            <motion.button
+              type="button"
+              disabled={deleting}
+              aria-label={armed ? `Confirm delete ${item.title}` : `Delete ${item.title}`}
+              onClick={async () => {
+                if (!armed) return setArmed(true);
+                setDeleting(true);
+                try {
+                  await onDelete();
+                } catch {
+                  setDeleting(false);
+                  setArmed(false);
+                }
+              }}
+              animate={{
+                width: armed ? 70 : 32,
+                backgroundColor: armed ? "rgba(255,138,138,.16)" : "rgba(255,255,255,0)",
+                color: armed ? "#ff8a8a" : "rgba(244,241,234,.45)",
+              }}
+              transition={spring}
+              className={`flex h-8 items-center justify-center gap-1.5 overflow-hidden rounded-full text-xs transition-opacity hover:text-paper focus-visible:opacity-100 group-hover:opacity-100 ${armed ? "opacity-100" : "opacity-0"}`}
+            >
+              <Trash2 size={14} className="shrink-0" />
+              {armed && <span>Sure?</span>}
+            </motion.button>
+          </Tooltip>
+          <span className="relative">
+            <PlayButton
+              playing={playing}
+              onClick={onToggle}
+              label={`${playing ? "Pause" : "Play"} ${item.title}`}
+              size={38}
+              color={c}
+            />
+            {loading && (
+              <span
+                aria-hidden
+                className="pointer-events-none absolute -inset-1 animate-spin rounded-full border-2 border-transparent"
+                style={{ borderTopColor: c }}
+              />
+            )}
+          </span>
         </div>
       </div>
       <div className="flex flex-1 flex-col px-4 py-4">
         <div className="flex items-start justify-between gap-3">
-          <h2 className="min-w-0 truncate font-medium tracking-[-.01em] text-paper/90">
-            <Link
-              to={`/result/${item.id}`}
-              className="outline-none after:absolute after:inset-0 after:content-[''] focus-visible:underline"
-            >
-              {item.title}
-            </Link>
+          <h2 className="min-w-0 truncate font-medium tracking-[-.01em] text-paper/90" title={item.title}>
+            {item.title}
           </h2>
           <span className="shrink-0 text-xs text-paper/40">{item.added}</span>
         </div>
         <div className="mt-3 flex items-center gap-2.5 text-xs">
           <span className="flex items-center gap-1.5 text-paper/70">
             <span className="size-1.5 rounded-full" style={{ background: c }} />
-            {item.genre}
+            {item.genreName}
           </span>
           <span className="size-0.5 rounded-full bg-paper/25" />
-          <span className="font-mono text-[11px] text-paper/50">{item.bpm} BPM</span>
+          <span className="font-mono text-[11px] text-paper/50">{Math.round(item.bpm)} BPM</span>
+          {item.key && item.key !== "unknown" && (
+            <>
+              <span className="size-0.5 rounded-full bg-paper/25" />
+              <KeyName value={item.key} className="text-sm text-paper/65" />
+            </>
+          )}
           <span className="size-0.5 rounded-full bg-paper/25" />
-          <span className="font-serif text-sm italic text-paper/65">{item.musicalKey}</span>
+          <span className="font-mono text-[11px] text-paper/50">{item.bars} bars</span>
         </div>
       </div>
-    </div>
+    </motion.div>
   );
 }
 
@@ -107,25 +297,59 @@ export default function LibraryPage() {
   const [menu, setMenu] = useState<HTMLElement | null>(null);
   const [playing, setPlaying] = useState<string | null>(null);
   const pos = useMotionValue(0);
+  const preview = usePreview();
 
-  const filters = ["All", ...new Set(fakeLibrary.map((x) => x.genre))];
-  const items = fakeLibrary
+  const [loops, setLoops] = useState<Item[] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const fetchLoops = useCallback(
+    () =>
+      listLoops()
+        .then((xs) => setLoops(xs.map(toItem)))
+        .catch((e: Error) => setLoadError(e.message || "Couldn't load your library")),
+    [],
+  );
+  useEffect(() => void fetchLoops(), [fetchLoops]);
+  const load = () => {
+    setLoadError(null);
+    void fetchLoops();
+  };
+
+  const all = loops ?? [];
+  const filters = ["All", ...new Set(all.map((x) => x.genreName))];
+  const items = all
     .filter(
       (x) =>
-        (filter === "All" || x.genre === filter) &&
+        (filter === "All" || x.genreName === filter) &&
         x.title.toLowerCase().includes(query.trim().toLowerCase()),
     )
     .sort(sort.fn);
 
-  // Simulated preview: the playhead sweeps the saved region of the playing card.
-  const current = fakeLibrary.find((x) => x.id === playing);
-  useAnimationFrame((_, delta) => {
-    if (!current) return;
-    const s = (current.start / current.duration) * 100;
-    const e = (current.end / current.duration) * 100;
-    const next = pos.get() + (delta / 1000 / current.duration) * 100;
-    pos.set(next > e || next < s ? s : next);
+  // The playhead sweeps the saved region of the playing card, from the audio clock.
+  const current = all.find((x) => x.id === playing);
+  useAnimationFrame(() => {
+    if (!current || preview.loading === current.id) return;
+    pos.set(((current.start + preview.progress() * (current.end - current.start)) / current.duration) * 100);
   });
+
+  const toggle = async (item: Item) => {
+    if (playing === item.id) {
+      preview.stop();
+      setPlaying(null);
+      return;
+    }
+    pos.set((item.start / item.duration) * 100);
+    setPlaying(item.id);
+    if (!(await preview.play(item.id, item.sample))) setPlaying((p) => (p === item.id ? null : p));
+  };
+
+  const remove = async (item: Item) => {
+    await deleteLoop(item.id);
+    if (playing === item.id) {
+      preview.stop();
+      setPlaying(null);
+    }
+    setLoops((xs) => xs?.filter((x) => x.id !== item.id) ?? xs);
+  };
 
   return (
     <>
@@ -142,7 +366,7 @@ export default function LibraryPage() {
               <span className="text-paper/85">
                 <Num value={items.length} />
               </span>{" "}
-              {items.length === 1 ? "loop" : "loops"} from your past analyses.
+              {items.length === 1 ? "loop" : "loops"} saved from your analyses.
             </motion.p>
           </div>
         </motion.div>
@@ -225,6 +449,29 @@ export default function LibraryPage() {
           </Menu>
         </motion.div>
 
+        {loadError && (
+          <div role="alert" className="mt-8 flex flex-wrap items-center gap-3 rounded-2xl border border-danger/25 bg-danger/[.06] px-5 py-4 text-sm text-paper/80">
+            <CircleAlert size={16} className="text-danger" />
+            <span className="flex-1">{loadError}</span>
+            <button type="button" onClick={load} className={`${btn.secondary} h-9`}>
+              Retry
+            </button>
+          </div>
+        )}
+
+        {!loops && !loadError && (
+          <div aria-busy className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            {Array.from({ length: 4 }, (_, i) => (
+              <motion.div
+                key={i}
+                animate={{ opacity: [0.35, 0.7, 0.35] }}
+                transition={{ duration: 1.6, repeat: Infinity, delay: i * 0.12 }}
+                className="glass h-[232px] rounded-2xl"
+              />
+            ))}
+          </div>
+        )}
+
         <motion.div layout className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           <AnimatePresence mode="popLayout">
             {items.map((item, idx) => (
@@ -241,11 +488,10 @@ export default function LibraryPage() {
                 <LoopCard
                   item={item}
                   playing={playing === item.id}
+                  loading={preview.loading === item.id}
                   pos={pos}
-                  onToggle={() => {
-                    pos.set((item.start / item.duration) * 100);
-                    setPlaying(playing === item.id ? null : item.id);
-                  }}
+                  onToggle={() => void toggle(item)}
+                  onDelete={() => remove(item)}
                 />
               </motion.article>
             ))}
@@ -269,8 +515,39 @@ export default function LibraryPage() {
         </motion.div>
 
         <AnimatePresence>
-          {items.length === 0 && (
+          {loops && loops.length === 0 && (
             <motion.div
+              key="empty"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.3 }}
+              className="glass flex flex-col items-center rounded-2xl px-6 py-20 text-center"
+            >
+              <motion.span
+                initial={{ rotate: -8, scale: 0.8 }}
+                animate={{ rotate: 0, scale: 1 }}
+                transition={spring}
+                className="grid size-14 place-items-center rounded-2xl border border-white/[.1] bg-white/[.04] text-paper/50"
+              >
+                <Library size={24} />
+              </motion.span>
+              <p className="mt-5 text-lg text-paper/75">
+                No saved <Serif>loops</Serif> yet.
+              </p>
+              <p className="mt-1 max-w-sm text-sm text-paper/40">
+                Analyze a track, shape the loop, then hit Save to library: it lands here, ready to play and download.
+              </p>
+              <motion.div {...press} className="mt-6">
+                <Link to="/upload" className={`${btn.primary} h-10`}>
+                  <Plus size={16} /> Analyze a track
+                </Link>
+              </motion.div>
+            </motion.div>
+          )}
+          {loops && loops.length > 0 && items.length === 0 && (
+            <motion.div
+              key="nomatch"
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
@@ -281,7 +558,7 @@ export default function LibraryPage() {
                 <SearchX size={28} />
               </span>
               <p className="mt-5 text-lg text-paper/75">
-                Nothing <Serif>here</Serif> yet.
+                Nothing <Serif>here</Serif>.
               </p>
               <p className="mt-1 text-sm text-paper/40">No loops match that search.</p>
               <motion.button

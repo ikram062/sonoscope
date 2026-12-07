@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { AnimatePresence, motion, useSpring } from "motion/react";
+import { AnimatePresence, motion, useSpring, useTransform } from "motion/react";
 import { ArrowLeft, Check, CircleAlert, FileAudio, LoaderCircle } from "lucide-react";
-import { Waveform } from "../../components/waveform";
-import { Eyebrow, Num, Serif } from "../../components/ui";
+import { AnalysisVisual } from "../../components/analysis-visual";
+import { Eyebrow, Serif } from "../../components/ui";
 import { btn } from "../../lib/styles";
 import { alpha, demoWave, formatTime, genreColor, palette } from "../../lib/sonoscope";
 import { fadeUp, stagger } from "../../lib/motion";
@@ -113,6 +113,14 @@ export default function ProcessingPage() {
   // Drives the scan across the waveform without re-renders.
   const smooth = useSpring(2, { stiffness: 60, damping: 20 });
   useEffect(() => smooth.set(p), [p, smooth]);
+  // Separation fills the bar up to 80%: the scan crosses the whole song in that time.
+  const scan = useTransform(smooth, (v) => Math.min(100, (v / 80) * 100));
+  // The counter ticks every second or so: plain digits off the spring, a rolling
+  // digit would always be caught mid-roll.
+  const percent = useTransform(smooth, (v) => String(Math.min(100, Math.floor(v))));
+  const separation = stageIndex === 0 ? Math.min(1, elapsed / estimate) : 1;
+  const r = job?.result;
+  const pick: [number, number] | null = r ? [(r.best.start / r.duration) * 100, (r.best.end / r.duration) * 100] : null;
 
   const done = job?.status === "done";
   useEffect(() => {
@@ -201,20 +209,18 @@ export default function ProcessingPage() {
               </p>
             </div>
             <span className="text-2xl font-medium leading-none tracking-[-.03em] text-paper/90">
-              <Num value={Math.floor(p)} suffix="%" />
+              <motion.span className="font-mono tabular-nums">{percent}</motion.span>
+              <span className="ml-0.5 font-mono text-base text-paper/40">%</span>
             </span>
           </div>
 
           <div className="px-5 pb-5 pt-4">
-            <Waveform
-              compact
-              framed={false}
+            <AnalysisVisual
               bars={state.bars ?? PLACEHOLDER_WAVE}
-              start={0}
-              end={100}
-              duration={state.duration || 1}
-              color={palette.mint}
-              playhead={smooth}
+              stage={done ? 4 : stageIndex}
+              separation={separation}
+              scan={scan}
+              pick={pick}
             />
             <div
               role="progressbar"

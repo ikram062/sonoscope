@@ -46,13 +46,19 @@ model Sonofile {
   id     String @id @default(cuid())
   userId String
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
-  link  String
+  link  String     // the sample (WAV on Cloudinary), as heard when it was saved
   genre Genre 
-  loopStart Float
+  loopStart Float    // seconds into the song
   loopEnd   Float
   reason String
   loopStems StemType[]
-  stems Stem?
+  stems Stem?        // the loop's six stems, each on Cloudinary
+  title    String   @default("")
+  bpm      Float    @default(0)
+  key      String   @default("")
+  duration Float    @default(0)     // the song's length, seconds
+  bars     Int      @default(4)
+  peaks    Float[]  @default([])    // the song's waveform overview (0-100), for the library card
   createdAt DateTime @default(now())
   @@index([userId])
 }

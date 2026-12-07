@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { AnimatePresence, motion, useAnimationFrame, useMotionValue, useTransform } from "motion/react";
+import { AnimatePresence, motion, motionValue, useAnimationFrame, useMotionValue, useSpring, useTransform, type MotionValue } from "motion/react";
 import Slider from "@mui/material/Slider";
 import Tooltip from "@mui/material/Tooltip";
 import {
@@ -20,10 +20,11 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
+import { AnalysisVisual } from "../../components/analysis-visual";
 import { Waveform } from "../../components/waveform";
-import { ActionBar, EqBars, Eyebrow, IconFor, Num, PlayButton, Serif } from "../../components/ui";
+import { ActionBar, EqBars, Eyebrow, IconFor, Meter, Num, PlayButton, Serif } from "../../components/ui";
 import { btn } from "../../lib/styles";
-import { alpha, formatBytes, formatTime, stemColor } from "../../lib/sonoscope";
+import { alpha, demoWave, formatBytes, formatTime, stemColor } from "../../lib/sonoscope";
 import { bouncy, easeOutExpo, fadeUp, press, spring, stagger } from "../../lib/motion";
 import {
   STEM_KEYS,
@@ -52,6 +53,8 @@ const DEVICES = [
   { label: "Auto", value: "auto", hint: "GPU (CUDA) if the server has one, else CPU" },
   { label: "CPU", value: "cpu", hint: "Always use the CPU" },
 ];
+
+const SEPARATING_WAVE = demoWave(11, 120);
 
 const label = (k: StemKey) => k[0].toUpperCase() + k.slice(1);
 
@@ -192,6 +195,8 @@ function Progress({ job, startedAt, audioSeconds, uploading }: { job: StemJob | 
   const estimate = estimateSeconds(audioSeconds);
   const pct = Math.min(95, (elapsed / estimate) * 100);
   const over = elapsed > estimate * 1.3;
+  const scan = useSpring(0, { stiffness: 60, damping: 20 });
+  useEffect(() => scan.set(uploading ? 0 : pct), [scan, pct, uploading]);
 
   return (
     <div className="glass relative overflow-hidden rounded-[28px] bg-ink-2/40 p-6 sm:p-8">
@@ -218,23 +223,8 @@ function Progress({ job, startedAt, audioSeconds, uploading }: { job: StemJob | 
         />
       </div>
 
-      <div className="mt-8 grid grid-cols-3 gap-2 sm:grid-cols-6">
-        {STEM_KEYS.map((k, i) => {
-          const c = stemColor[label(k)];
-          return (
-            <motion.div
-              key={k}
-              animate={{ opacity: [0.35, 0.9, 0.35] }}
-              transition={{ duration: 2.2, repeat: Infinity, delay: i * 0.2 }}
-              className="flex items-center gap-2 rounded-2xl border border-white/[.06] bg-white/[.02] px-3 py-2.5 text-xs text-paper/70"
-            >
-              <span style={{ color: c }} className="inline-flex">
-                <IconFor stem={label(k)} size={14} />
-              </span>
-              {label(k)}
-            </motion.div>
-          );
-        })}
+      <div className="mt-8">
+        <AnalysisVisual bars={SEPARATING_WAVE} stage={0} separation={uploading ? 0 : pct / 100} scan={scan} pick={null} />
       </div>
     </div>
   );
@@ -261,8 +251,17 @@ function Mixer({ job, file, onDiscard }: { job: StemJob; file: File | null; onDi
 
   // Playhead as a percentage, read from the audio clock every frame.
   const head = useMotionValue(0);
-  useAnimationFrame(() => {
+  // Each stem's live level, post-fader (0-1): fast attack, slow release, dB scale.
+  const [meters] = useState(() => Object.fromEntries(STEM_KEYS.map((k) => [k, motionValue(0)])) as Record<StemKey, MotionValue<number>>);
+  useAnimationFrame((_, delta) => {
     if (player.duration) head.set((player.position() / player.duration) * 100);
+    const levels = player.isPlaying ? player.levels() : null;
+    for (const k of STEM_KEYS) {
+      const db = 20 * Math.log10(Math.max(1e-5, levels?.[k] ?? 0));
+      const target = levels ? Math.max(0, Math.min(1, (db + 48) / 42)) : 0;
+      const m = meters[k];
+      m.set(target > m.get() ? target : m.get() * Math.exp(-delta / 260));
+    }
   });
   const timecode = useTransform(head, (v) => formatTime((v / 100) * player.duration));
 
@@ -371,11 +370,6 @@ function Mixer({ job, file, onDiscard }: { job: StemJob; file: File | null; onDi
                       </motion.span>
                       <span className="flex items-center gap-1.5 text-xs text-paper/75">
                         {name}
-                        {player.isPlaying && on && (
-                          <span style={{ color: c }}>
-                            <EqBars count={3} className="h-2" barClassName="w-[2px]" />
-                          </span>
-                        )}
                         {k === "piano" && (
                           <Tooltip title="htdemucs_6s's piano stem is its weakest: expect bleed from guitar/keys/synths, or near silence. Don't trust it on its own.">
                             <span className="inline-flex cursor-help text-paper/35 hover:text-paper/70">
@@ -403,15 +397,17 @@ function Mixer({ job, file, onDiscard }: { job: StemJob; file: File | null; onDi
                       />
                     </motion.div>
 
-                    <Slider
-                      aria-label={`${name} volume`}
-                      value={vol[k]}
-                      disabled={!on}
-                      valueLabelDisplay="auto"
-                      onChange={(_, v) => setVol((cur) => ({ ...cur, [k]: v as number }))}
-                      style={{ "--slider-fill": c, "--slider-glow": alpha(c, 0.55) } as CSSProperties}
-                      className="hidden min-w-0 sm:block"
-                    />
+                    <div className="relative hidden min-w-0 sm:block">
+                      <Slider
+                        aria-label={`${name} volume`}
+                        value={vol[k]}
+                        disabled={!on}
+                        valueLabelDisplay="auto"
+                        onChange={(_, v) => setVol((cur) => ({ ...cur, [k]: v as number }))}
+                        style={{ "--slider-fill": c, "--slider-glow": alpha(c, 0.55) } as CSSProperties}
+                      />
+                      <Meter level={meters[k]} color={c} />
+                    </div>
 
                     <div className="flex items-center justify-end gap-0.5">
                       <Tooltip title={isMuted ? "Unmute" : "Mute"}>

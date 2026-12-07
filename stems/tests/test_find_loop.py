@@ -31,7 +31,7 @@ from find_loop import (  # noqa: E402
     UnsupportedGenreError,
     find_loop,
 )
-from synth import STEMS, make_song  # noqa: E402
+from synth import STEMS, make_key_song, make_song  # noqa: E402
 
 DOWNBEAT_TOLERANCE_S = 0.05
 
@@ -73,6 +73,47 @@ def test_tempo_key_and_loop_grid(song):
         assert c["repeats"] >= 1
         assert c["reason"] and 2 <= len(c["reasons"]) <= 4
         assert set(c["loop_stems"]) <= {"VOCALS", "DRUMS", "BASS", "GUITAR", "PIANO", "OTHER"}
+
+
+# Keys picked to hit both spellings (flats in major, sharps in minor), and
+# keys whose relative / subdominant neighbour is the classic wrong answer.
+@pytest.mark.parametrize(
+    "tonic,mode,expected",
+    [
+        (0, "major", "C major"),
+        (7, "major", "G major"),
+        (3, "major", "E♭ major"),
+        (1, "major", "D♭ major"),
+        (9, "minor", "A minor"),
+        (6, "minor", "F♯ minor"),
+        (0, "minor", "C minor"),
+        (10, "minor", "B♭ minor"),
+    ],
+)
+def test_key_from_the_chords(tmp_path, tonic, mode, expected):
+    """I-V-vi-IV and i-VI-III-VII share their notes with the relative key:
+    only the chords (what the bass sits under, where phrases start) tell them apart."""
+    truth = make_key_song(tmp_path, tonic, mode, bpm=100, bars=12)
+    assert find_loop(truth["mix"], truth["stems"], "POP")["key"] == expected
+
+
+@pytest.mark.parametrize("bpm,pickup", [(84, 0), (100, 2), (128, 3)])
+def test_song_grid_follows_the_beats(tmp_path, bpm, pickup):
+    """The whole-song grid: every beat within 15 ms of a true beat, none missed,
+    and the downbeat index lands on bar 1, not on the pickup."""
+    truth = make_key_song(tmp_path, 7, "major", bpm=bpm, bars=12, offset=0.43, pickup=pickup)
+    grid = find_loop(truth["mix"], truth["stems"], "POP")["grid"]
+    beats = np.array(grid["beats"])
+    true_beats = np.array(truth["beats"])
+    assert np.all(np.diff(beats) > 0)
+    inside = beats[(beats > true_beats[0] - 0.1) & (beats < true_beats[-1] + 0.1)]
+    for t in inside:
+        assert np.min(np.abs(true_beats - t)) <= 0.015, f"grid beat at {t:.3f}s is off the beat"
+    for t in true_beats[pickup:]:  # every beat of the song proper is on the grid
+        assert np.min(np.abs(beats - t)) <= 0.015, f"true beat at {t:.3f}s has no grid beat"
+    downbeats = beats[grid["first_downbeat"]::4]
+    for t in truth["downbeats"]:
+        assert np.min(np.abs(downbeats - t)) <= 0.015, f"bar at {t:.3f}s isn't on a downbeat"
 
 
 @pytest.mark.parametrize("bpm", [75, 92, 124])
@@ -132,6 +173,66 @@ def test_every_genre_picks_a_bed_to_build_on(sectioned, genre):
     assert (best["start"] + best["end"]) / 2 > half
     assert "BASS" in best["loop_stems"] and "DRUMS" not in best["loop_stems"]
     assert best["mix"]["drums"] <= 0.4  # the producer adds their own
+
+
+def test_loop_starts_where_the_section_starts(sectioned):
+    """The sample begins on bar 1 of the chord section, not a bar or two into it."""
+    ctx: dict = {}
+    best = find_loop(sectioned["mix"], sectioned["stems"], "HIP_HOP", context=ctx)["best"]
+    assert abs(best["start"] - sectioned["downbeats"][8]) <= DOWNBEAT_TOLERANCE_S
+    assert abs(ctx["bar_times"][0] - sectioned["offset"]) <= DOWNBEAT_TOLERANCE_S  # the song's first bar counts too
+    assert 8 in ctx["section_starts"]
+
+
+def test_a_loop_across_a_section_change_is_not_loopable(sectioned):
+    ctx: dict = {}
+    find_loop(sectioned["mix"], sectioned["stems"], "HIP_HOP", context=ctx)
+    across = next(c for c in ctx["candidates"] if (c["bar"], c["bars"]) == (6, 4))  # 2 bars of drums, 2 of chords
+    inside = next(c for c in ctx["candidates"] if (c["bar"], c["bars"]) == (8, 4))
+    assert not fl.is_loopable(across["features"]) and across["features"]["unity"] < fl.LOOP_UNITY[0]
+    assert fl.is_loopable(inside["features"]) and inside["features"]["unity"] > 0.8
+
+
+def test_the_instance_without_singing_wins(tmp_path):
+    """The same chords five times, sung over all but the third: the sample is the
+    clean one, since a muted vocal still bleeds into the other stems."""
+    truth = make_song(tmp_path, bpm=92, bars=20, offset=0.37, sections=["harmonic"] * 5, sung=[0, 1, 3, 4])
+    best = find_loop(truth["mix"], truth["stems"], "HIP_HOP")["best"]
+    assert abs(best["start"] - truth["downbeats"][8]) <= DOWNBEAT_TOLERANCE_S
+    assert best["bars"] == 4
+
+
+def test_seamless_loop_wraps_without_a_jump():
+    from analyze import seamless
+
+    t = np.arange(44100) / 44100
+    song = np.sin(2 * np.pi * 110 * t)[:, None]
+    a, b, n = 10_000, 30_123, 882  # the loop ends mid-cycle: a hard cut would click
+    out = seamless(song[a:b], song[a - n:a])
+    assert out.shape == (b - a, 1)
+    assert np.allclose(out[:-n], song[a:b - n])  # untouched but for the last 20 ms
+    # Wrapping from the end back to the start carries on the waveform as the song does.
+    assert abs(out[-1, 0] - song[a - 1, 0]) < 1e-3
+    wrapped = np.concatenate([out[:, 0], out[:200, 0]])
+    assert np.max(np.abs(np.diff(wrapped))) <= 1.01 * np.max(np.abs(np.diff(song[:, 0])))
+
+
+def test_seamless_loop_has_no_hole_when_nothing_leads_in():
+    """A loop at the very start of a song (silence before it): the end must not
+    fade out for 20 ms before every downbeat, only for the 5 ms that stops a click."""
+    from analyze import SEAM_SHORT_S, seamless
+
+    sr = 44100
+    t = np.arange(sr) / sr
+    pad = np.sin(2 * np.pi * 110 * t)[:, None] * 0.5  # a sustained note across the whole loop
+    n = int(0.02 * sr)
+    out = seamless(pad[: 30_123], np.zeros((n, 1)), sr)
+    short = int(round(SEAM_SHORT_S * sr))
+    assert np.allclose(out[:-short], pad[: 30_123 - short])  # full level until the last 5 ms
+    assert abs(out[-1, 0]) < 1e-3  # and lands on the silence the song starts from: no click
+    # With a lead-in at the same level the full 20 ms crossfade is kept.
+    kept = seamless(pad[n: n + 30_123], pad[:n], sr)
+    assert not np.allclose(kept[-n:-short], pad[n + 30_123 - n: n + 30_123 - short])
 
 
 def test_bed_pick_explains(sectioned):

@@ -38,7 +38,7 @@ from typing import Any, TypedDict
 
 import numpy as np
 
-from find_loop import GENRE_LABEL, REPEAT_SIMILARITY, SILENT_PRESENCE, STEM_NAMES, _describe, is_loopable
+from find_loop import GENRE_LABEL, LOOP_UNITY, REPEAT_SIMILARITY, SILENT_PRESENCE, STEM_NAMES, _describe, is_loopable
 
 CLAUDE_MODEL = "claude-opus-5-5"
 MODEL = CLAUDE_MODEL  # kept for older imports
@@ -75,13 +75,19 @@ loop, explain the choice to the producer, and set the stem mix they start from.
 
 What a {label} producer is after: {brief}
 
-Two hard rules for the loop:
-1. It must loop. When it plays over and over there must be no jump: the seam is 0.6 or more, its bars \
-belong to one musical idea (one chord cycle, one riff), and it doesn't straddle a section change, a fill, a \
-break or the song's ending. Material that repeats elsewhere in the song is a strong sign of a real loop.
+The producer must be able to drop the sample in and play it on repeat without fixing anything. Hard rules:
+1. It must loop. When it plays over and over there must be no jump: the seam is 0.7 or more, its bars \
+belong to one musical idea (one chord cycle, one riff: one_idea 0.8 or more), and it doesn't straddle a \
+section change, a fill, a break or the song's ending. Material that repeats elsewhere in the song is a \
+strong sign of a real loop.
 2. It must carry music to build on: chords, keys, guitar, synths or a bass line clearly present (guitar, \
 piano, other or bass presence well above {silent}). Never pick a window where only the vocals, only the \
 drums, or nearly nothing plays. choose_loop refuses those while a better window exists.
+3. It starts at the top of a phrase (phrase_start true): on the first bar of a section or of a chord \
+cycle, never halfway through one, so bar 1 of the sample feels like bar 1.
+4. It is clean. A muted vocal still bleeds into the other stems, so when the vocals won't be in the \
+sample, prefer the place where the song's own vocal is absent (vocals presence under 0.1) over another \
+instance of the same material with singing on top. Same for anything else you mute.
 
 The song has already been analysed: it was split into six stems (vocals, drums, bass, guitar, piano, \
 other), the beat grid and bars were found, and every 4- and 8-bar window that starts on a downbeat was \
@@ -92,7 +98,12 @@ means it is essentially absent (what's left is separation bleed).
 - share (0-1): fraction of the loop's total energy that a stem carries.
 - section letters: bars with the same letter contain near-identical material (same chords and rhythm).
 - repeats: how many times the window's material occurs in the song.
-- seam (0-1): how naturally the loop's end flows back into its start. Under 0.6 risks an audible jump.
+- seam (0-1): how naturally the loop's end flows back into its start, measured on the sample as the \
+producer hears it (the stems mixed for {label}). Under 0.7 risks an audible jump.
+- one_idea (0-1): how much every bar of the sample sounds like the others (no fill, break, drop, or an \
+instrument coming in or out halfway). Under 0.8 something changes inside the loop.
+- phrase_start: whether the window starts at the top of a phrase (a section start, or a whole number of \
+4-bar phrases into the section). "new section" in song_overview marks where sections start.
 - loopable: whether the window passes both hard rules on the measurements.
 - tight: how much of the rhythm lands on the 16th-note grid. steadiness: how even the energy is across \
 the bars.
@@ -188,6 +199,8 @@ class LoopAgentTools:
             "sections": "".join(self.sections[c["bar"]:c["bar"] + c["bars"]]),
             "stems": {s: {"presence": round(c["presence"][s], 2), "share": round(c["share"][s], 2)} for s in STEM_NAMES},
             "seam": round(f["seam"], 2),
+            "one_idea": round(f.get("unity", 1.0), 2),
+            "phrase_start": f.get("phrase", 1.0) >= 0.8,
             "loopable": is_loopable(f),
             "energy": round(f["energy"], 2),
             "steadiness": round(f["steadiness"], 2),
@@ -211,9 +224,11 @@ class LoopAgentTools:
     def song_overview(self) -> str:
         ctx = self.ctx
         rows = ["bar | time | section | energy | " + " ".join(STEM_NAMES)]
+        starts = set(ctx.get("section_starts", []))
         for k in range(ctx["n_bars"]):
             pres = " ".join(f"{ctx['bar_presence'][s][k]:.2f}" for s in STEM_NAMES)
-            rows.append(f"{k + 1} | {_fmt_time(ctx['bar_times'][k])} | {self.sections[k]} | {ctx['bar_energy'][k]:.2f} | {pres}")
+            mark = " | new section" if k in starts else ""
+            rows.append(f"{k + 1} | {_fmt_time(ctx['bar_times'][k])} | {self.sections[k]} | {ctx['bar_energy'][k]:.2f} | {pres}{mark}")
         distinct = len(set(self.sections))
         self.steps.append(f"Read the song's arrangement: {ctx['n_bars']} bars, {distinct} distinct kinds of bar")
         r = self.result
@@ -258,10 +273,12 @@ class LoopAgentTools:
         if c is None:
             return f"Error: no {bars}-bar window starts at bar {start_bar}. Pick a window that exists."
         if self.any_loopable and not is_loopable(c["features"]):
-            return (f"Error: bars {start_bar}-{start_bar + bars - 1} can't be the sample: "
-                    + ("it doesn't loop cleanly (it jumps at the seam)" if c["features"]["seam"] < 0.4
-                       else "almost nothing but vocals or drums plays there, nothing to build a song on")
-                    + ". Pick a window marked loopable.")
+            f = c["features"]
+            why = ("it doesn't loop cleanly (it jumps at the seam)" if f["seam"] < 0.5
+                   else "something changes inside it (a fill, a break or a part coming in or out)"
+                   if f.get("unity", 1.0) < LOOP_UNITY[0]
+                   else "almost nothing but vocals or drums plays there, nothing to build a song on")
+            return f"Error: bars {start_bar}-{start_bar + bars - 1} can't be the sample: {why}. Pick a window marked loopable."
         missing = [s for s in STEM_NAMES if s not in mix]
         if missing:
             return f"Error: mix needs a level for every stem; missing {', '.join(missing)}."

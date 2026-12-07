@@ -47,6 +47,9 @@ STAGE_LABEL = {
 AI_TIMEOUT_S = 150.0
 MIX_PEAK = 10 ** (-1 / 20)  # loop_mix.wav peaks at -1 dBFS
 MIX_MAX_BOOST = 4.0  # +12 dB at most, so a quiet mix doesn't turn separation bleed up
+SEAM_FADE_S = 0.02  # the loop's last 20 ms blend into what leads into its start (see seamless)
+SEAM_SHORT_S = 0.005  # the fade when what leads in is near silent: no 20 ms hole before the downbeat
+QUIET_LEAD = 0.25  # "near silent": the lead-in under a quarter of the loop end's level
 
 
 class AnalysisTimeoutError(LoopDetectionError, TimeoutError):
@@ -69,19 +72,52 @@ def _decode(src: Path, dst: Path, clip_seconds: float | None, timeout: float) ->
         raise UnsupportedAudioError(f"ffmpeg could not decode {src.name}: {e.stderr.decode(errors='replace').strip()}") from e
 
 
+def seamless(loop: np.ndarray, lead_in: np.ndarray, sr: int | None = None) -> np.ndarray:
+    """Make a loop wrap without a click or a dip.
+
+    `lead_in` is the audio just before the loop's start in the song. The loop's
+    last samples are crossfaded into it, so when the loop wraps from its end to
+    its start the waveform carries on exactly as it does in the song: no click,
+    and a note ringing into the downbeat sounds as it should. Same length out.
+
+    When the lead-in is much quieter than the loop's end (the song starts there,
+    or a break comes before the loop), fading into it would leave a 20 ms hole
+    before every downbeat. Then the fade is cut to SEAM_SHORT_S: still no click,
+    and too short to hear right before a downbeat (it masks what precedes it).
+    """
+    n = min(len(lead_in), len(loop) // 4)
+    if n <= 0:
+        return loop
+    if sr and _quiet_lead(loop[-n:], lead_in[-n:]):
+        n = max(1, min(n, int(round(SEAM_SHORT_S * sr))))
+    w = (np.sin(0.5 * np.pi * np.linspace(0.0, 1.0, n)) ** 2)[:, None]
+    out = loop.copy()
+    out[-n:] = loop[-n:] * (1.0 - w) + lead_in[-n:] * w
+    return out
+
+
+def _quiet_lead(tail: np.ndarray, lead: np.ndarray) -> bool:
+    """True when the lead-in is under QUIET_LEAD of the loop end's level (RMS over all channels)."""
+    rms = lambda x: float(np.sqrt(np.mean(np.square(x, dtype=np.float64)))) if x.size else 0.0  # noqa: E731
+    return rms(lead) < QUIET_LEAD * rms(tail)
+
+
+def _read_loop(src: Path, start: float, end: float) -> tuple[np.ndarray, int]:
+    """[start, end) of src, sample-accurate, made seamless (see `seamless`)."""
+    info = sf.info(str(src))
+    a, b = int(round(start * info.samplerate)), int(round(end * info.samplerate))
+    n = int(round(SEAM_FADE_S * info.samplerate))
+    data, sr = sf.read(str(src), start=max(0, a - n), stop=b, dtype="float32", always_2d=True)
+    lead_in, loop = data[: a - max(0, a - n)], data[a - max(0, a - n):]
+    # At the very start of the song there's nothing before the loop: fade from silence.
+    lead_in = np.concatenate([np.zeros((n - len(lead_in), data.shape[1]), dtype=data.dtype), lead_in])
+    return seamless(loop, lead_in, sr), sr
+
+
 def _cut(src: Path, dst: Path, start: float, end: float) -> None:
-    """Write [start, end) of src to dst, sample-accurate, as 16-bit PCM."""
-    info = sf.info(str(src))
-    a, b = int(round(start * info.samplerate)), int(round(end * info.samplerate))
-    data, sr = sf.read(str(src), start=a, stop=b, dtype="float32", always_2d=True)
+    """Write the loop [start, end) of src to dst as 16-bit PCM, ready to loop."""
+    data, sr = _read_loop(src, start, end)
     sf.write(str(dst), np.clip(data, -1.0, 1.0), sr, subtype="PCM_16")
-
-
-def _read_span(src: Path, start: float, end: float) -> tuple[np.ndarray, int]:
-    info = sf.info(str(src))
-    a, b = int(round(start * info.samplerate)), int(round(end * info.samplerate))
-    data, sr = sf.read(str(src), start=a, stop=b, dtype="float32", always_2d=True)
-    return data, sr
 
 
 def _render_mix(stems: dict[str, Path], levels: dict[str, float], start: float, end: float, dst: Path) -> None:
@@ -90,7 +126,7 @@ def _render_mix(stems: dict[str, Path], levels: dict[str, float], start: float, 
     The levels are the AI's mix (or the genre default when the rules decided), the
     same ones the result page starts from, so the file sounds like the page.
     """
-    parts = [(_read_span(stems[s], start, end), float(levels.get(s, 1.0))) for s in STEM_NAMES]
+    parts = [(_read_loop(stems[s], start, end), float(levels.get(s, 1.0))) for s in STEM_NAMES]
     sr = parts[0][0][1]
     length = min(len(d) for (d, _), _ in parts)
     channels = max(d.shape[1] for (d, _), _ in parts)

@@ -48,7 +48,40 @@ export type LoopResult = {
   best: LoopPick;
   candidates: LoopPick[];
   decided_by?: DecidedBy;
+  /** Every beat of the song in seconds; beats[first_downbeat], and every 4th after it, start a bar. */
+  grid?: BeatGrid;
 };
+
+/** Bar-line times (seconds) from a result's beat grid. */
+export type BeatGrid = { beats: number[]; first_downbeat: number };
+/** Half time, as detected, or double time. */
+export type Feel = 0.5 | 1 | 2;
+
+/** The bar lines of a beat grid: every 4th beat from the first downbeat. */
+export function downbeatsOf(grid: BeatGrid | null | undefined): number[] {
+  if (!grid?.beats.length) return [];
+  return grid.beats.filter((_, i) => i >= grid.first_downbeat && (i - grid.first_downbeat) % 4 === 0);
+}
+
+/**
+ * The grid at half or double the detected tempo, for songs whose pulse the
+ * analysis read an octave off (a 73 BPM ballad heard as 146). Half time keeps
+ * every other beat, phased so `anchor` (the loop's start, a downbeat) stays
+ * on bar 1; double time adds the midpoints.
+ */
+export function scaleGrid(grid: BeatGrid, feel: Feel, anchor: number): BeatGrid {
+  const { beats, first_downbeat } = grid;
+  if (feel === 1 || beats.length < 2) return grid;
+  const mod = (x: number, n: number) => ((x % n) + n) % n;
+  if (feel === 2) {
+    const out = beats.flatMap((t, i) => (i + 1 < beats.length ? [t, (t + beats[i + 1]) / 2] : [t]));
+    return { beats: out, first_downbeat: mod(2 * first_downbeat, 4) };
+  }
+  const near = beats.reduce((best, t, i) => (Math.abs(t - anchor) < Math.abs(beats[best] - anchor) ? i : best), 0);
+  const kept = beats.map((t, i) => [t, i] as const).filter(([, i]) => mod(i - near, 2) === 0);
+  const first = kept.findIndex(([, i]) => mod(i - near, 8) === 0);
+  return { beats: kept.map(([t]) => t), first_downbeat: Math.max(0, first) };
+}
 
 export type AnalyzeJob = {
   id: string;

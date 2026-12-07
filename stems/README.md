@@ -210,10 +210,10 @@ The first run after installing takes about 25 s longer while numba compiles libr
 ## How it works
 
 1. **Load and check.** The mix and all six stems are read, checked to have the same length (±50 ms) and the stems the same sample rate, then converted to 22,050 Hz mono for analysis.
-2. **Tempo.** An onset-strength envelope is computed from the drums stem (or the mix if the drums stem is nearly empty). Its autocorrelation is scanned from 60 to 180 BPM, and the strongest peak is the pulse. Only that tempo's **half and double** compete with it: they're compared on a kick/snare band (below 1.5 kHz), because people hear tempo from kick and snare, while hi-hats on 8th notes make double tempo look as strong as the real one. A soft genre prior (typical BPM per genre, one octave wide) breaks near-ties. A 3:2 "cousin" tempo can never win.
-3. **Beats.** librosa's beat tracker follows that tempo. Each beat is snapped to the strongest onset within ±46 ms. Beats before the music starts are dropped, and the list is regularised (a missed beat is filled in, a doubled one removed) so every 4th beat stays a downbeat.
+2. **Tempo.** An onset-strength envelope is computed from the drums stem (or the mix if the drums stem is nearly empty). Its autocorrelation is scanned from 60 to 180 BPM for peaks. Among the peaks that are a pulse in their own right, the one the **metre backs up** wins: a real beat also repeats at 2 and 4 beats (half a bar, a bar), while a 3:2 or 4:3 "cousin", which a dotted 3-3-2 kick pattern can make peak higher than the beat itself, falls between the bars. (On real pop songs this fixed 96 read as 64 and 86 read as 68.) That tempo's **half and double** then compete with it on a kick/snare band (below 1.5 kHz), because people hear tempo from kick and snare, while hi-hats on 8th notes make double tempo look as strong as the real one. A soft genre prior (typical BPM per genre, one octave wide) breaks near-ties.
+3. **Beats.** librosa's beat tracker follows that tempo. The grid is extended back to the music's first onset (the tracker often starts a beat or two late, which used to lose the song's first bar), and each beat is snapped to the strongest onset within ±46 ms. A beat placed just ahead of the first hit is moved onto it; beats well before the music starts are dropped, and the list is regularised (a missed beat is filled in, a doubled one removed) so every 4th beat stays a downbeat.
 4. **Downbeats.** Assuming 4/4, the bar phase is the one whose beats carry the strongest low-end (kick + bass) accents. If the tracker locked onto the backbeat (snares on 2 and 4, common at half tempo), the grid shifted by half a beat carries clearly stronger kicks and is used instead. Each downbeat is then moved from frame resolution (23 ms) onto the actual transient: the sharpest 2 ms energy rise within ±60 ms. On synthetic tracks downbeats land within 1 ms.
-5. **Key.** Chroma (CQT) of everything except the drums, correlated with the **Albrecht & Shanahan (2013)** major/minor profiles. These are fit to pop/rock and weigh the third much more than the classic Krumhansl–Kessler profiles, which called minor songs major whenever the bass doubled the root. On the synthetic tests, A minor, C major and D minor are all detected correctly with these profiles (Krumhansl–Kessler got both minors wrong).
+5. **Key**, from the chords. Each half bar gets a triad: its root from the bass stem's chroma (what the bass plays is what the ear takes as the chord), its quality (major/minor) from the harmony (everything but drums and bass). Each of the 24 keys is scored on how diatonic those chords are (borrowed chords such as ♭VII count part), how much time the tonic chord gets, and how often phrases start on it; a pitch-profile correlation (**Albrecht & Shanahan 2013**) breaks ties. Pitch profiles alone can't tell a key from its relative or its subdominant: I–V–vi–IV in C has exactly the notes of A minor and F major. The key is spelled the conventional way (D♭ major, C♯ minor). On synthetic songs in all 24 keys it is exact; on 10 real songs with a labelled key it went from 4 to 5 exact, with 3 more on the relative key (from 2).
 6. **Candidates.** Every 4-bar and 8-bar window that starts on a downbeat and ends on one.
 7. **Features** per candidate, each 0–1:
 
@@ -224,18 +224,20 @@ The first run after installing takes about 25 s longer while numba compiles libr
    | `harmony` | the two strongest of guitar / piano / other |
    | `drums_iso` | how much of the window's energy is drums ("isolated drums"); measured, not weighted by any genre |
    | `bed` | music to build on: the strongest of guitar / piano / other presence, or 0.8 × bass (used by the loopability gate) |
-   | `low_vocals` | 1 − the vocals' share of the window's energy |
+   | `low_vocals` | 1 − the vocals' share of the window's energy and how present they are: a muted vocal still bleeds into the other stems, so even light singing counts against a window |
    | `repetition` | how many other places in the song have the same material (bar-by-bar chroma + rhythm similarity ≥ 0.9), plus how close the best match is |
-   | `seam` | does the loop's end flow back into its start as naturally as the song flows on? (similarity of the bar after the loop to its first bar, of the bar before it to its last bar, and energy continuity across the seam) |
+   | `seam` | does the loop wrap without a jump? Somewhere in the song a bar sounds like the loop's last bar and the bar after it like its first, so the song itself makes that move. Measured on the **sample the producer hears** (the stems at the genre's mix: lead vocal out, drums low or out), bar by bar (chords, groove) and on the beats either side of the cut (sound, level) |
+   | `unity` | every bar of the sample sounds like the others: no fill, break, drop, or instrument coming in or out halfway (bed tone colour in 8 broad bands, level, stem presence vs the window's median bar) |
+   | `phrase` | the loop starts at the top of a phrase: on a section start, or a whole number of loop lengths / 4-bar phrases into the section. Section starts are where tone colour, level or the set of instruments clearly changes (at least 4 bars apart); chord changes alone don't count |
    | `steadiness` | 1 − variation of bar energy inside the window |
    | `energy` / `calm` | loudness vs the song's loud parts / its opposite |
    | `tight` | share of onset energy that lands on the 16th-note grid |
 
-8. **Score** = 100 × Σ(weight × feature) / Σ(weights) for the genre, × the **loopability gate**. The top candidates that don't overlap by more than half are returned, best first.
+8. **Score** = 100 × Σ(weight × feature) / Σ(weights) for the genre, × the **loopability gate**, × the **phrase factor** (1 at the top of a phrase, down to 0.7 mid-phrase). The top candidates that don't overlap by more than half are returned, best first.
 
    Every genre looks for **a sample to build a new song on**: a musical bed (chords, keys, guitar, synths, bass) that loops cleanly, under which the producer adds their own drums. The genre sets the flavour of that bed. A drum break or a vocal line on its own is not a sample to build on.
 
-   The gate (`loopability()` in `find_loop.py`) needs two things. The window must flow back into its own start: `seam` gets no credit at 0.4 and full credit at 0.65. And it must carry music: `bed`, the strongest of guitar / piano / other, or 0.8 × bass, gets no credit at 0.15 and full credit at 0.35. Separation bleed alone reaches about 0.1. The gate scales the score between 0.25 and 1, so a window that jumps at the seam, or where only vocals or drums play, never wins while a real loop exists. `is_loopable()` is the pass/fail version the AI step uses.
+   The gate (`loopability()` in `find_loop.py`) needs three things. The window must flow back into its own start: `seam` gets no credit at 0.5 and full credit at 0.7. It must hold together: `unity` gets no credit at 0.3 and full credit at 0.6. And it must carry music: `bed`, the strongest of guitar / piano / other, or 0.8 × bass, gets no credit at 0.15 and full credit at 0.35. Separation bleed alone reaches about 0.1. The gate scales the score between 0.25 and 1, so a window that jumps at the seam, straddles a section change, or where only vocals or drums play, never wins while a real loop exists. `is_loopable()` is the pass/fail version the AI step uses.
 
 ### Genre weights
 
@@ -335,6 +337,10 @@ The result page shows who decided ("Chosen by Gemini" or "Chosen by Claude", wit
     "loop_stems": ["DRUMS", "BASS"]   // Prisma StemType values that carry the loop, loudest first
   },
   "candidates": [ /* up to top_k (3) items like `best`, best first; candidates[0] == best */ ],
+  "grid": {                    // the whole song's beat grid, for the metronome and bar lines wherever the loop is moved
+    "beats": [0.43, 1.06, …],  // seconds; each on its kick/snare when one is within 25 ms, else on a local fit through the hits
+    "first_downbeat": 2        // index into beats of bar 1 (earlier beats are a pickup); every 4th beat after it is a downbeat
+  },
   "decided_by": { "kind": "ai", "provider": "gemini", "model": "…", "steps": ["…"] }   // or { "kind": "rules", "why": "…" }; set by analyze.py
 }
 ```
@@ -349,7 +355,9 @@ Mapping onto Prisma `Sonofile`: `loopStart` = `best.start`, `loopEnd` = `best.en
 
 Into `--out`: `result.json`, `loop.wav` (cut from the mix), `loop_mix.wav`, `loop_<stem>.wav` for each stem, and the six full `<stem>.wav`.
 
-`loop_mix.wav` is the finished sample: the loop's six stems summed at `best.mix` (the AI's levels, or the genre default when the rules decided), the same levels the result page starts from. It is peak-normalised to -1 dBFS, with at most +12 dB of boost so a quiet mix doesn't turn separation bleed up. `files.loop_mix` gives its path. Loops are cut sample-accurately at `start`/`end`, 16-bit, at the song's sample rate. Either everything is written or nothing is: on any error, timeout or SIGTERM, partial output is removed (and separate.py stops Demucs).
+`loop_mix.wav` is the finished sample: the loop's six stems summed at `best.mix` (the AI's levels, or the genre default when the rules decided), the same levels the result page starts from. It is peak-normalised to -1 dBFS, with at most +12 dB of boost so a quiet mix doesn't turn separation bleed up. `files.loop_mix` gives its path. Loops are cut sample-accurately at `start`/`end`, 16-bit, at the song's sample rate, and made **seamless**: the last 20 ms are crossfaded into the audio that leads into `start` in the song, so when the file loops the waveform carries on exactly as the song does (no click, and a note ringing into the downbeat sounds right). When that lead-in is much quieter than the loop's end (under a quarter of its level: the song starts there, or a break precedes the loop), the fade is cut to 5 ms, so there's no 20 ms hole before every downbeat; the downbeat masks the 5 ms. Each stem decides for itself. The result page plays and downloads the loop the same way (`seamlessChannels` in `web/src/lib/use-stem-player.ts`), and its WAVs also carry a `smpl` loop and an `acid` chunk (beats, 4/4, the tempo that makes the file exactly that many beats) so samplers and DAWs import them as a loop in time. On four real songs, the picked loop wraps exactly as the song plays at that downbeat (high-frequency energy at the wrap 0.99–1.00x the song's).
+
+The result page also measures how smoothly the loop wraps *musically* as you edit it (`web/src/lib/seam.ts`): the loop's last beat against the beat that precedes its start in the song (and its first beat against the beat after its end), relative to the loop's own bar-to-bar changes. ≤1.6 is shown as "Loops seamlessly", ≤3 "Slight change at the loop point", above that "Jumps at the loop point". The picks on four real songs measure 0.83–1.54; the worst 4-bar windows of those songs 6–18. Either everything is written or nothing is: on any error, timeout or SIGTERM, partial output is removed (and separate.py stops Demucs).
 
 With `--json`, one line per stage on stdout:
 
@@ -396,7 +404,7 @@ Separation is ~95% of the time; see "Runtime" above for GPU options.
 ## Known limits
 
 - **4/4 only.** Waltzes and odd meters get 4-beat "bars" that don't line up with the music.
-- **Half/double tempo is ambiguous** for some beats. A 140 BPM trap beat may read as 70, and 170 as 85. Loops still start on real downbeats; a "4-bar" loop at half tempo is 8 bars at full tempo. The genre prior decides near-ties.
+- **Half/double tempo is ambiguous** for some beats. A 140 BPM trap beat may read as 70, and 170 as 85. Loops still start on real downbeats; a "4-bar" loop at half tempo is 8 bars at full tempo. The genre prior decides near-ties, and the result page has a ½× / 2× switch next to the tempo that re-lays the bars and the metronome (`grid` is halved keeping the loop's start on bar 1, or doubled with midpoints). On 11 real songs, 5 read the labelled tempo, 3 read double (ballads at 73–86 BPM), and 3 read a tempo that is neither; the old picker had 4, 2 and 5.
 - **The piano stem is unreliable** (see above), so piano is down-weighted everywhere. Jazz and Lo-Fi picks lean on it the most.
 - **Key** is a single key for the whole song. Modulating songs get the dominant key.
 - **The AI decides from measurements, not sound.** It sees which stems play, how loud, what repeats and how clean the seam is, but not timbre or vibe.
@@ -407,7 +415,11 @@ Separation is ~95% of the time; see "Runtime" above for GPU options.
 
 `tests/test_find_loop.py` (part of `pytest tests`) uses synthetic multitracks from `tests/synth.py` with a known tempo, key and downbeats:
 - 92 BPM in A minor: BPM within ±1, key exact, every candidate starts on a downbeat (±50 ms; in practice ±1 ms), lengths exactly 4/8 bars (±1%), candidates don't overlap; plus 75, 100 and 124 BPM
-- a drums-then-chords song: Hip-Hop picks the drum half, R&B the chord half
+- a drums-then-chords song: every genre picks the chord half, starting exactly on its first bar; a window across the change isn't loopable; the song's first bar is in the grid
+- the same chords five times, sung over four: the clean instance wins
+- the key, from I–V–vi–IV and i–VI–III–VII songs in eight keys (both spellings; each shares its notes with the relative key)
+- the song grid at 84/100/128 BPM with 0–3 pickup beats: every beat within 15 ms of a true beat, none missing, bar 1 on `first_downbeat`
+- `seamless()`: the loop wraps without a jump and is untouched outside the last 20 ms; with silence before the loop (the song's start) it keeps full level until the last 5 ms
 - every named error: unsupported genre, missing stem / missing file / corrupt file, length and sample-rate mismatch, too short, silence (no beat), timeout
 - `analyze.py --json`: the five stages in order, the exact set of files, loop WAVs exactly `end − start` long; a bad genre fails before separation and writes nothing; missing input; `--timeout` leaves nothing; SIGTERM stops Demucs and leaves nothing
 - `SONOSCOPE_TEST_AUDIO=song.mp3` adds a real-song run that prints the result
