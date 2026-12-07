@@ -1,39 +1,45 @@
+import type { ReactNode } from "react";
 import { Route, Routes, useLocation } from "react-router-dom";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
-import { ReactLenis, useLenis } from "lenis/react";
 import { Frame } from "./components/shell";
+import { AuthProvider, RequireAuth } from "./components/auth";
 import { page } from "./lib/motion";
 import HomePage from "./pages/home/home";
 import UploadPage from "./pages/upload/upload";
 import ProcessingPage from "./pages/processing/processing";
 import ResultPage from "./pages/result/result";
 import LibraryPage from "./pages/library/library";
+import { SignInPage, SignUpPage } from "./pages/auth/auth";
+import AccountPage from "./pages/account/account";
 import StemsPage from "./pages/stems/stems";
+import { usePreferences } from "./lib/preferences";
+
+/** One animation key per page: the result page and its editor, and each auth flow's steps, share one. */
+function pageKey(pathname: string) {
+  if (pathname.startsWith("/sign-in")) return "/sign-in";
+  if (pathname.startsWith("/sign-up")) return "/sign-up";
+  if (pathname.startsWith("/account")) return "/account";
+  return pathname.replace(/\/edit$/, "");
+}
+
+const guard = (el: ReactNode) => <RequireAuth>{el}</RequireAuth>;
 
 function AnimatedRoutes() {
   const location = useLocation();
-  const lenis = useLenis();
-  // The result page and its editor share a key so switching between them
-  // animates in place instead of swapping pages.
-  const key = location.pathname.replace(/\/edit$/, "");
-
   return (
-    <AnimatePresence
-      mode="wait"
-      onExitComplete={() => {
-        if (lenis) lenis.scrollTo(0, { immediate: true });
-        else window.scrollTo(0, 0);
-      }}
-    >
-      <motion.div key={key} variants={page} initial="hidden" animate="show" exit="exit">
+    <AnimatePresence mode="wait" onExitComplete={() => window.scrollTo(0, 0)}>
+      <motion.div key={pageKey(location.pathname)} variants={page} initial="hidden" animate="show" exit="exit">
         {/* Passing `location` freezes it for the page that is animating out. */}
         <Routes location={location}>
           <Route path="/" element={<HomePage />} />
-          <Route path="/upload" element={<UploadPage />} />
-          <Route path="/processing" element={<ProcessingPage />} />
-          <Route path="/stems" element={<StemsPage />} />
-          <Route path="/library" element={<LibraryPage />} />
-          <Route path="/result/:id/*" element={<ResultPage />} />
+          <Route path="/sign-in" element={<SignInPage />} />
+          <Route path="/sign-up" element={<SignUpPage />} />
+          <Route path="/upload" element={guard(<UploadPage />)} />
+          <Route path="/processing" element={guard(<ProcessingPage />)} />
+          <Route path="/stems" element={guard(<StemsPage />)} />
+          <Route path="/library" element={guard(<LibraryPage />)} />
+          <Route path="/account/*" element={guard(<AccountPage />)} />
+          <Route path="/result/:id/*" element={guard(<ResultPage />)} />
           <Route path="*" element={<HomePage />} />
         </Routes>
       </motion.div>
@@ -42,13 +48,14 @@ function AnimatedRoutes() {
 }
 
 export default function SonoscopeApp() {
+  const { prefs } = usePreferences();
   return (
-    <MotionConfig reducedMotion="user">
-      <ReactLenis root options={{ lerp: 0.11, wheelMultiplier: 0.95 }}>
+    <MotionConfig reducedMotion={prefs.reduceMotion ? "always" : "user"}>
+      <AuthProvider>
         <Frame>
           <AnimatedRoutes />
         </Frame>
-      </ReactLenis>
+      </AuthProvider>
     </MotionConfig>
   );
 }

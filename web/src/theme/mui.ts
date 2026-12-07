@@ -29,7 +29,6 @@ export const muiTheme = createTheme({
         track: {
           border: 0,
           background: "var(--slider-fill, " + spectrumGradient + ")",
-          boxShadow: "0 0 12px -2px var(--slider-glow, rgba(159,180,255,.6))",
         },
         thumb: {
           width: 14,
@@ -38,14 +37,8 @@ export const muiTheme = createTheme({
           boxShadow: "0 0 0 4px rgba(0,0,0,.45)",
           transition: "transform .15s, box-shadow .15s",
           "&::before": { display: "none" },
-          "&:hover, &.Mui-focusVisible": {
-            boxShadow: "0 0 0 6px rgba(255,255,255,.12)",
-            transform: "translate(-50%, -50%) scale(1.15)",
-          },
-          "&.Mui-active": {
-            boxShadow: "0 0 0 8px rgba(255,255,255,.14)",
-            transform: "translate(-50%, -50%) scale(1.25)",
-          },
+          "&:hover, &.Mui-focusVisible": { boxShadow: "0 0 0 5px rgba(255,255,255,.1)" },
+          "&.Mui-active": { boxShadow: "0 0 0 6px rgba(255,255,255,.14)" },
         },
         valueLabel: {
           fontFamily: '"Geist Mono Variable", ui-monospace, monospace',
@@ -64,7 +57,7 @@ export const muiTheme = createTheme({
           fontSize: 12,
           fontWeight: 500,
           padding: "6px 10px",
-          borderRadius: 10,
+          borderRadius: 8,
           color: palette.paper,
           background: "rgba(27,27,35,.97)",
           border: "1px solid rgba(255,255,255,.1)",
@@ -80,9 +73,10 @@ export const muiTheme = createTheme({
           minWidth: 190,
           borderRadius: 14,
           backgroundImage: "none",
-          background: "rgba(20,20,27,.97)",
+          background: "rgba(18,18,25,.82)",
+          backdropFilter: "blur(24px) saturate(140%)",
           border: "1px solid rgba(255,255,255,.09)",
-          boxShadow: "0 30px 60px -20px rgba(0,0,0,.8)",
+          boxShadow: "inset 0 1px 0 rgba(255,255,255,.05), 0 30px 60px -20px rgba(0,0,0,.8)",
         },
         list: { padding: 6 },
       },

@@ -46,7 +46,8 @@ import {
   stemColor,
   stems,
 } from "../../lib/sonoscope";
-import { bouncy, easeOutExpo, fadeUp, press, spring, stagger } from "../../lib/motion";
+import { easeOutExpo, fadeUp, press, stagger } from "../../lib/motion";
+import { usePreferences } from "../../lib/preferences";
 import type { AnalysisState } from "../processing/processing";
 import { GENRE_LABEL, aiName, getAnalysis, rescoreAnalysis, type AnalyzeJob } from "../../lib/analyze-api";
 import { STEM_KEYS, type StemKey } from "../../lib/stems-api";
@@ -67,21 +68,20 @@ const reasons: Record<string, string> = {
 };
 
 const swap = {
-  initial: { opacity: 0, y: 14 },
+  initial: { opacity: 0, y: 6 },
   animate: { opacity: 1, y: 0 },
-  exit: { opacity: 0, y: -14 },
-  transition: { duration: 0.35, ease: easeOutExpo },
+  exit: { opacity: 0 },
+  transition: { duration: 0.22, ease: easeOutExpo },
 };
 
 function Stat({ label, children }: { label: string; children: ReactNode }) {
   return (
     <motion.div
       variants={fadeUp}
-      whileHover={{ y: -3 }}
-      className="glass rounded-[20px] bg-ink-2/40 px-5 py-4"
+      className="px-5 py-4 even:border-l [&:nth-child(n+3)]:border-t sm:border-l sm:first:border-l-0 sm:[&:nth-child(n+3)]:border-t-0"
     >
-      <p className="font-mono text-[10px] uppercase tracking-[.2em] text-paper/35">{label}</p>
-      <div className="mt-2 text-xl font-semibold tracking-[-.03em] text-paper/90">{children}</div>
+      <p className="label-mono">{label}</p>
+      <div className="mt-2 text-xl font-medium tracking-[-.03em] text-paper/90">{children}</div>
     </motion.div>
   );
 }
@@ -89,16 +89,14 @@ function Stat({ label, children }: { label: string; children: ReactNode }) {
 function NudgeButton({ label, onClick, children }: { label: string; onClick: () => void; children: ReactNode }) {
   return (
     <Tooltip title={label}>
-      <motion.button
+      <button
         type="button"
-        whileHover={{ scale: 1.1 }}
-        whileTap={{ scale: 0.85 }}
         aria-label={label}
         onClick={onClick}
-        className="grid size-8 place-items-center rounded-full bg-white/[.05] text-paper/60 transition-colors hover:bg-white/10 hover:text-paper"
+        className="grid size-8 place-items-center rounded-lg border border-white/[.08] text-paper/60 transition-colors hover:bg-white/[.06] hover:text-paper"
       >
         {children}
-      </motion.button>
+      </button>
     </Tooltip>
   );
 }
@@ -186,12 +184,15 @@ export default function ResultPage() {
   const [start, setStart] = useState(state.start ?? track.aiStart);
   const [end, setEnd] = useState(state.end ?? track.aiEnd);
   const [snapshot, setSnapshot] = useState<[number, number] | null>(null);
-  const [playing, setPlaying] = useState(false);
+  const { prefs } = usePreferences();
+  // Fresh from an analysis (not a saved loop, not coming back from the editor).
+  const fresh = !saved && !edit && state.start === undefined && !!state.fileName;
+  const [playing, setPlaying] = useState(prefs.autoplay && fresh);
   // Playhead lives in a MotionValue: playback never re-renders the page.
   const pos = useMotionValue(state.start ?? track.aiStart);
   const [seeked, setSeeked] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
-  const [muted, setMuted] = useState<string[]>(live ? [] : ["Vocals"]);
+  const [muted, setMuted] = useState<string[]>(prefs.muteVocals ? ["Vocals"] : []);
   const [solo, setSolo] = useState<string | null>(null);
   const [vol, setVol] = useState<Record<string, number>>(
     live
@@ -208,11 +209,12 @@ export default function ResultPage() {
     setEnd(track.aiEnd);
     setGenre(GENRE_LABEL[result!.genre] ?? genre);
     pos.set(track.aiStart);
-    // Start from the suggested mix for this genre (e.g. vocals muted for Hip-Hop).
+    // Start from the suggested mix for this genre (e.g. vocals muted for Hip-Hop),
+    // plus the "mute vocals" preference.
     const mix = result!.best.mix;
     if (mix) {
       setSolo(null);
-      setMuted(stems.filter((s) => (mix[stemKey(s)] ?? 1) === 0));
+      setMuted(stems.filter((s) => (mix[stemKey(s)] ?? 1) === 0 || (prefs.muteVocals && s === "Vocals")));
       // Muted stems keep a sensible level for when they're unmuted.
       setVol(Object.fromEntries(stems.map((s) => [s, Math.round(100 * ((mix[stemKey(s)] ?? 1) || 0.8))])));
     }
@@ -253,7 +255,7 @@ export default function ResultPage() {
   });
 
   // Loop the stems on the selected region; follows edits to the loop points.
-  const { setLoop, setGains, ready: playerReady } = player;
+  const { setLoop, setGains, ready: playerReady, toggle: togglePlayer } = player;
   useEffect(() => {
     if (!live || !playerReady || !result) return;
     setLoop({ start: (start / 100) * result.duration, end: (end / 100) * result.duration });
@@ -265,7 +267,7 @@ export default function ResultPage() {
     if (v < start || v > end) pos.set(start);
   }, [live, start, end, pos]);
   const togglePlay = () => {
-    if (live) player.toggle();
+    if (live) togglePlayer();
     else setPlaying((p) => !p);
     setSeeked(true);
   };
@@ -273,6 +275,14 @@ export default function ResultPage() {
   useEffect(() => {
     toggleRef.current = togglePlay;
   });
+  // "Autoplay results" preference: start the real stems once they've loaded.
+  const autoplayed = useRef(false);
+  useEffect(() => {
+    if (!live || !playerReady || autoplayed.current || !prefs.autoplay || !fresh) return;
+    autoplayed.current = true;
+    togglePlayer();
+    setSeeked(true);
+  }, [live, playerReady, prefs.autoplay, fresh, togglePlayer]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -376,12 +386,14 @@ export default function ResultPage() {
 
   if (live && (loadError || !result)) {
     return (
-      <section className="mx-auto flex min-h-[calc(100vh-6rem)] max-w-xl flex-col items-center justify-center px-5 pb-16 text-center">
-        <motion.div variants={fadeUp} className="glass w-full rounded-[28px] bg-ink-2/50 p-8">
+      <section className="container-page flex min-h-[calc(100vh-4rem)] flex-col justify-center py-12">
+        <motion.div variants={fadeUp} className="glass mx-auto w-full max-w-lg rounded-2xl p-8 text-center">
           {loadError ? (
             <>
-              <CircleAlert size={28} className="mx-auto text-danger" />
-              <h1 className="mt-5 text-2xl font-semibold tracking-[-.03em]">This result isn't available</h1>
+              <span className="mx-auto grid size-11 place-items-center rounded-full border border-danger/30 bg-danger/10 text-danger">
+                <CircleAlert size={20} />
+              </span>
+              <h1 className="mt-5 text-2xl font-medium tracking-[-.03em]">This result isn't available</h1>
               <p className="mt-3 text-sm leading-6 text-paper/55">
                 {loadError} Results are kept for an hour and cleared when the server restarts.
               </p>
@@ -391,7 +403,7 @@ export default function ResultPage() {
             </>
           ) : (
             <>
-              <AudioWaveform size={28} className="mx-auto animate-pulse text-iris" />
+              <AudioWaveform size={24} className="mx-auto animate-pulse text-paper/50" />
               <p className="mt-4 text-sm text-paper/55">Loading your loop…</p>
             </>
           )}
@@ -402,7 +414,7 @@ export default function ResultPage() {
 
   return (
     <>
-      <section className="mx-auto max-w-6xl px-5 pb-40 pt-6 sm:px-8 sm:pt-10">
+      <section className="container-page pb-36 pt-6 sm:pt-8">
         <motion.div variants={fadeUp}>
           <Link
             to={edit ? basePath : saved ? "/library" : "/upload"}
@@ -413,9 +425,9 @@ export default function ResultPage() {
                 leaveEdit(false);
               }
             }}
-            className="glass group inline-flex items-center gap-2 rounded-full py-2 pl-3 pr-4 text-sm text-paper/55 transition-colors hover:text-paper"
+            className="group -ml-2 inline-flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-paper/55 transition-colors hover:bg-white/[.05] hover:text-paper"
           >
-            <ArrowLeft size={15} className="transition-transform group-hover:-translate-x-0.5" />
+            <ArrowLeft size={15} />
             <AnimatePresence mode="wait" initial={false}>
               <motion.span key={String(edit)} {...swap}>
                 {edit ? "Back to result" : saved ? "Library" : "New analysis"}
@@ -424,7 +436,7 @@ export default function ResultPage() {
           </Link>
         </motion.div>
 
-        <motion.div variants={stagger(0.08, 0.05)} className="mt-8 flex flex-wrap items-end justify-between gap-8">
+        <motion.div variants={stagger(0.06, 0.05)} className="mt-6 flex flex-wrap items-end justify-between gap-8">
           <div className="min-w-0">
             <motion.div variants={fadeUp}>
               <AnimatePresence mode="wait" initial={false}>
@@ -432,9 +444,9 @@ export default function ResultPage() {
                   <Eyebrow
                     icon={
                       edit ? (
-                        <SlidersHorizontal size={13} className="text-iris" />
+                        <SlidersHorizontal size={13} />
                       ) : (
-                        <Sparkles size={13} className="text-orchid" />
+                        <Check size={13} className="text-mint" />
                       )
                     }
                   >
@@ -445,36 +457,33 @@ export default function ResultPage() {
             </motion.div>
             <motion.h1
               variants={fadeUp}
-              className="mt-5 text-5xl font-semibold leading-[.95] tracking-[-.06em] sm:text-7xl"
+              className="mt-4 text-4xl font-medium leading-[1.02] tracking-[-.035em] sm:text-5xl"
             >
               <AnimatePresence mode="wait" initial={false}>
                 <motion.span key={String(edit)} className="inline-block" {...swap}>
                   {edit ? (
                     <>
-                      Dial in the <Serif spectrum>pocket.</Serif>
+                      Dial in the <Serif>pocket.</Serif>
                     </>
                   ) : (
                     <>
-                      We found your <Serif spectrum>moment.</Serif>
+                      We found your <Serif>moment.</Serif>
                     </>
                   )}
                 </motion.span>
               </AnimatePresence>
             </motion.h1>
-            <motion.div variants={fadeUp} className="mt-5 flex flex-wrap items-center gap-2 text-sm">
+            <motion.div variants={fadeUp} className="mt-4 flex flex-wrap items-center gap-2 text-sm">
               <span className="truncate text-paper/60">{track.title}</span>
               <span className="size-1 rounded-full bg-paper/20" />
-              <span className="flex items-center gap-1.5 rounded-full bg-white/[.05] px-2.5 py-1 text-xs text-paper/70">
+              <span className="flex items-center gap-1.5 rounded-md border border-white/[.08] px-2 py-0.5 text-xs text-paper/70">
                 <span className="size-1.5 rounded-full" style={{ background: genreColor[genre] }} />
                 {genre}
               </span>
             </motion.div>
           </div>
 
-          <motion.div
-            variants={{ hidden: { opacity: 0, scale: 0.6 }, show: { opacity: 1, scale: 1, transition: bouncy } }}
-            className="flex items-center gap-4"
-          >
+          <motion.div variants={fadeUp} className="flex items-center gap-4">
             {live && (
               <div className="flex items-center gap-3">
                 <span aria-hidden className="hidden items-center gap-1.5 sm:flex">
@@ -482,28 +491,25 @@ export default function ResultPage() {
                     <motion.span
                       key={b}
                       animate={{
-                        scale: beatInBar === b ? 1.35 : 1,
-                        backgroundColor:
-                          beatInBar === b ? (b === 0 ? "#e6a8ff" : "#9fb4ff") : "rgba(244,241,234,.15)",
+                        opacity: beatInBar === b ? 1 : 0.18,
+                        scale: beatInBar === b ? 1.25 : 1,
                       }}
                       transition={{ duration: 0.08 }}
-                      className={`rounded-full ${b === 0 ? "size-2.5" : "size-2"}`}
+                      className={`rounded-full bg-paper ${b === 0 ? "size-2" : "size-1.5"}`}
                     />
                   ))}
                 </span>
                 <Tooltip title={metronome ? "Metronome on (M)" : "Metronome off (M)"}>
-                  <motion.button
+                  <button
                     type="button"
-                    whileHover={{ scale: 1.08 }}
-                    whileTap={{ scale: 0.9 }}
                     onClick={toggleMetronome}
                     disabled={!player.ready}
                     aria-label="Metronome"
                     aria-pressed={metronome}
-                    className={`grid size-11 place-items-center rounded-full border transition-colors disabled:opacity-40 ${metronome ? "border-transparent bg-paper text-on-accent" : "border-white/10 bg-white/[.04] text-paper/60 hover:text-paper"}`}
+                    className={`grid size-10 place-items-center rounded-full border transition-colors disabled:opacity-40 ${metronome ? "border-white/25 bg-white/[.1] text-paper" : "border-white/[.1] text-paper/55 hover:border-white/20 hover:text-paper"}`}
                   >
-                    <Metronome size={18} />
-                  </motion.button>
+                    <Metronome size={17} />
+                  </button>
                 </Tooltip>
                 <AnimatePresence initial={false}>
                   {metronome && (
@@ -517,7 +523,6 @@ export default function ResultPage() {
                         aria-label="Metronome volume"
                         value={metronomeVolume}
                         onChange={(_, v) => setMetronomeVolume(v as number)}
-                        style={{ "--slider-fill": "#9fb4ff", "--slider-glow": "rgba(159,180,255,.5)" } as CSSProperties}
                       />
                     </motion.div>
                   )}
@@ -528,8 +533,14 @@ export default function ResultPage() {
               <span className="block text-sm font-medium">
                 {live && !player.ready ? `Loading audio ${player.loaded}/${player.total}` : isPlaying ? "Playing loop" : "Play loop"}
               </span>
-              <span className="mt-0.5 hidden font-mono text-[10px] uppercase tracking-[.18em] text-paper/30 sm:block">
-                {live ? "Space to play · M metronome" : "Space to toggle"}
+              <span className="mt-0.5 hidden text-xs text-paper/40 sm:block">
+                Press <kbd className="rounded border border-white/[.12] px-1 font-mono text-[10px]">Space</kbd> to toggle
+                {live && (
+                  <>
+                    {" · "}
+                    <kbd className="rounded border border-white/[.12] px-1 font-mono text-[10px]">M</kbd> metronome
+                  </>
+                )}
               </span>
             </span>
             <PlayButton
@@ -537,17 +548,14 @@ export default function ResultPage() {
               onClick={togglePlay}
               disabled={live && !player.ready}
               label={isPlaying ? "Pause loop" : "Play loop"}
-              size={68}
+              size={56}
             />
           </motion.div>
         </motion.div>
 
         <motion.div
-          variants={{
-            hidden: { opacity: 0, y: 30, scale: 0.98 },
-            show: { opacity: 1, y: 0, scale: 1, transition: { duration: 0.9, ease: easeOutExpo, delay: 0.15 } },
-          }}
-          className="mt-10"
+          variants={fadeUp}
+          className="mt-8"
         >
           <Waveform
             editable={edit}
@@ -580,14 +588,14 @@ export default function ResultPage() {
               initial={{ height: 0, opacity: 0, marginTop: 0 }}
               animate={{ height: "auto", opacity: 1, marginTop: 12 }}
               exit={{ height: 0, opacity: 0, marginTop: 0 }}
-              transition={spring}
+              transition={{ duration: 0.25, ease: easeOutExpo }}
               className="overflow-hidden"
             >
-              <div className="glass flex flex-wrap items-center justify-between gap-3 rounded-[20px] bg-ink-2/40 px-4 py-3 text-xs">
+              <div className="glass flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3 text-xs">
                 <div className="flex flex-wrap items-center gap-6">
                   {(["start", "end"] as const).map((w) => (
                     <div key={w} className="flex items-center gap-2">
-                      <span className="w-9 font-mono text-[10px] uppercase tracking-[.18em] text-paper/40">{w}</span>
+                      <span className="label-mono w-10">{w}</span>
                       <NudgeButton label={`Move ${w} one bar earlier`} onClick={() => nudge(w, -barPct)}>
                         <Minus size={13} />
                       </NudgeButton>
@@ -607,28 +615,27 @@ export default function ResultPage() {
                     </div>
                   ))}
                 </div>
-                <motion.button
+                <button
                   type="button"
-                  whileTap={{ scale: 0.95 }}
-                  whileHover="hover"
                   disabled={!modified}
                   onClick={() => {
                     setStart(track.aiStart);
                     setEnd(track.aiEnd);
                   }}
-                  className="flex items-center gap-1.5 rounded-full px-3 py-2 text-paper/55 transition-colors hover:bg-white/[.06] hover:text-paper disabled:opacity-30"
+                  className="flex items-center gap-1.5 rounded-lg px-3 py-2 text-paper/55 transition-colors hover:bg-white/[.06] hover:text-paper disabled:pointer-events-none disabled:opacity-30"
                 >
-                  <motion.span className="inline-flex" variants={{ hover: { rotate: -180 } }} transition={spring}>
-                    <RotateCcw size={13} />
-                  </motion.span>
+                  <RotateCcw size={13} />
                   Reset to AI pick
-                </motion.button>
+                </button>
               </div>
             </motion.div>
           )}
         </AnimatePresence>
 
-        <motion.div variants={stagger(0.06, 0.25)} className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <motion.div
+          variants={stagger(0.05, 0.15)}
+          className="glass mt-4 grid grid-cols-2 overflow-hidden rounded-xl sm:grid-cols-4"
+        >
           <Stat label="Length">
             <Num value={barsCount} /> <span className="text-sm font-normal text-paper/40">bars ·</span>{" "}
             <Num value={loopSeconds} format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }} suffix="s" className="text-sm font-normal text-paper/60" />
@@ -646,13 +653,12 @@ export default function ResultPage() {
           </Stat>
         </motion.div>
 
-        <motion.div variants={stagger(0.12, 0.35)} className="mt-6 grid gap-5 lg:grid-cols-[1.1fr_.9fr]">
+        <motion.div variants={stagger(0.08, 0.2)} className="mt-4 grid gap-4 lg:grid-cols-[1.1fr_.9fr]">
           {/* Why this loop */}
-          <motion.div variants={fadeUp} className="glass ring-spectrum relative overflow-hidden rounded-[28px] bg-ink-2/40 p-6 sm:p-8">
-            <div aria-hidden className="absolute -right-32 -top-32 size-96 bg-[radial-gradient(closest-side,rgba(230,168,255,.14),transparent)]" />
+          <motion.div variants={fadeUp} className="glass relative overflow-hidden rounded-2xl p-6 sm:p-7">
             <div className="relative flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
-                <Eyebrow icon={<Sparkles size={13} className="text-orchid" />}>Why this loop</Eyebrow>
+                <Eyebrow icon={<Sparkles size={13} />}>Why this loop</Eyebrow>
                 {result?.decided_by && (
                   <Tooltip
                     arrow
@@ -662,9 +668,7 @@ export default function ResultPage() {
                         : `Rule-based pick: ${result.decided_by.why}`
                     }
                   >
-                    <span
-                      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] ${result.decided_by.kind === "ai" ? "bg-orchid/15 text-orchid" : "bg-white/[.06] text-paper/50"}`}
-                    >
+                    <span className="inline-flex items-center gap-1.5 rounded-md border border-white/[.1] px-2 py-0.5 text-[11px] text-paper/60">
                       <Bot size={12} />
                       {result.decided_by.kind === "ai" ? `Chosen by ${ai}` : "Rule-based"}
                     </span>
@@ -674,26 +678,24 @@ export default function ResultPage() {
               <AnimatePresence>
                 {modified && (
                   <motion.span
-                    initial={{ scale: 0, opacity: 0 }}
-                    animate={{ scale: 1, opacity: 1 }}
-                    exit={{ scale: 0, opacity: 0 }}
-                    transition={bouncy}
-                    className="rounded-full bg-white/[.08] px-2.5 py-1 text-[11px] text-paper/60"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    className="rounded-md border border-white/[.1] px-2 py-0.5 text-[11px] text-paper/60"
                   >
                     Edited by you
                   </motion.span>
                 )}
               </AnimatePresence>
             </div>
-            <div className="relative mt-5 min-h-[112px]">
+            <div className="relative mt-5 min-h-[96px]">
               <AnimatePresence mode="wait" initial={false}>
-                <motion.p key={pickKey || genre} {...swap} className="text-xl leading-9 tracking-[-.01em] text-paper/85 sm:text-2xl sm:leading-10">
+                <motion.p key={pickKey || genre} {...swap} className="text-lg leading-8 tracking-[-.01em] text-paper/85 sm:text-xl sm:leading-9">
                   {result ? (
                     result.best.reason
                   ) : (
                     <>
-                      This section repeats 6 times and has {reasons[genre]} — a strong{" "}
-                      <Serif spectrum>{genre}</Serif> pick.
+                      This section repeats 6 times and has {reasons[genre]} — a strong <Serif>{genre}</Serif> pick.
                     </>
                   )}
                 </motion.p>
@@ -706,36 +708,27 @@ export default function ResultPage() {
                   {modified ? "—" : <Num value={result?.best.score ?? 94} suffix="%" />}
                 </span>
               </div>
-              <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-white/[.07]">
+              <div className="mt-2.5 h-1 overflow-hidden rounded-full bg-white/[.07]">
                 <motion.div
-                  className="h-full rounded-full bg-spectrum shadow-[0_0_14px_rgba(159,180,255,.7)]"
+                  className="h-full rounded-full bg-mint"
                   initial={{ width: "0%" }}
                   animate={{ width: modified ? "0%" : `${result?.best.score ?? 94}%` }}
                   transition={{ duration: 1.2, ease: easeOutExpo, delay: modified ? 0 : 0.6 }}
                 />
               </div>
             </div>
-            <motion.ul initial="hidden" animate="show" variants={stagger(0.1, 0.8)} className="relative mt-7 space-y-2.5 text-sm text-paper/60">
+            <ul className="relative mt-6 space-y-2.5 text-sm text-paper/65">
               {(result?.best.reasons ?? [
                 "Starts on a downbeat — no clicks at the seam",
                 "Low vocal bleed in the drum stem",
                 `Energy matches typical ${genre} arrangements`,
               ]).map((r) => (
-                <motion.li
-                  key={r}
-                  variants={{ hidden: { opacity: 0, x: -10 }, show: { opacity: 1, x: 0, transition: spring } }}
-                  className="flex items-start gap-2.5"
-                >
-                  <motion.span
-                    variants={{ hidden: { scale: 0 }, show: { scale: 1, transition: bouncy } }}
-                    className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full bg-mint/15 text-mint"
-                  >
-                    <Check size={10} strokeWidth={3.5} />
-                  </motion.span>
+                <li key={r} className="flex items-start gap-2.5">
+                  <Check size={15} className="mt-0.5 shrink-0 text-mint" />
                   {r}
-                </motion.li>
+                </li>
               ))}
-            </motion.ul>
+            </ul>
             {result?.decided_by?.kind === "ai" && result.decided_by.steps.length > 0 && (
               <div className="relative mt-6">
                 <button
@@ -745,7 +738,7 @@ export default function ResultPage() {
                   className="inline-flex items-center gap-1.5 text-xs text-paper/45 transition-colors hover:text-paper/80"
                 >
                   How {ai} decided
-                  <motion.span animate={{ rotate: showSteps ? 180 : 0 }} transition={spring} className="grid">
+                  <motion.span animate={{ rotate: showSteps ? 180 : 0 }} transition={{ duration: 0.2 }} className="grid">
                     <ChevronDown size={13} />
                   </motion.span>
                 </button>
@@ -755,6 +748,7 @@ export default function ResultPage() {
                       initial={{ height: 0, opacity: 0 }}
                       animate={{ height: "auto", opacity: 1 }}
                       exit={{ height: 0, opacity: 0 }}
+                      transition={{ duration: 0.25, ease: easeOutExpo }}
                       className="overflow-hidden"
                     >
                       {result.decided_by.steps.map((step, i) => (
@@ -768,34 +762,25 @@ export default function ResultPage() {
                 </AnimatePresence>
               </div>
             )}
-            <div className="relative mt-7 border-t border-white/[.07] pt-6">
-              <p className="font-mono text-[10px] uppercase tracking-[.2em] text-paper/35">
+            <div className="relative mt-6 border-t border-white/[.07] pt-5">
+              <p className="label-mono">
                 {rescoring ? (ai === "AI" ? "Re-picking…" : `${ai} is re-picking…`) : "Re-score for a different genre"}
               </p>
               <div className="mt-3.5 flex flex-wrap gap-1.5">
                 {genres.map((g) => {
                   const on = genre === g;
                   return (
-                    <motion.button
+                    <button
                       key={g}
                       type="button"
-                      whileHover={{ y: -2 }}
-                      whileTap={{ scale: 0.92 }}
                       onClick={() => rescore(g)}
                       disabled={rescoring}
                       aria-pressed={on}
-                      className={`relative rounded-full px-3.5 py-1.5 text-xs transition-colors ${on ? "font-medium text-on-accent" : "bg-white/[.05] text-paper/55 hover:bg-white/10 hover:text-paper"}`}
+                      className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs transition-colors ${on ? "border-white/25 bg-white/[.08] text-paper" : "border-white/[.08] text-paper/55 hover:border-white/[.16] hover:text-paper"} disabled:cursor-wait disabled:opacity-60`}
                     >
-                      {on && (
-                        <motion.span
-                          layoutId="genre-chip"
-                          transition={spring}
-                          className="absolute inset-0 rounded-full"
-                          style={{ background: genreColor[g], boxShadow: `0 6px 24px -6px ${genreColor[g]}` }}
-                        />
-                      )}
-                      <span className="relative">{g}</span>
-                    </motion.button>
+                      <span className="size-1.5 rounded-full" style={{ background: genreColor[g] }} />
+                      {g}
+                    </button>
                   );
                 })}
               </div>
@@ -803,9 +788,9 @@ export default function ResultPage() {
           </motion.div>
 
           {/* Stem mixer */}
-          <motion.div variants={fadeUp} className="glass rounded-[28px] bg-ink-2/40 p-6 sm:p-8">
+          <motion.div variants={fadeUp} className="glass rounded-2xl p-6 sm:p-7">
             <div className="flex items-center justify-between">
-              <Eyebrow icon={<SlidersHorizontal size={13} className="text-iris" />}>Stem mixer</Eyebrow>
+              <Eyebrow icon={<SlidersHorizontal size={13} />}>Stem mixer</Eyebrow>
               <AnimatePresence>
                 {(solo || muted.length > 0) && (
                   <motion.button
@@ -818,7 +803,7 @@ export default function ResultPage() {
                       setSolo(null);
                       setMuted([]);
                     }}
-                    className="rounded-full px-2.5 py-1 text-xs text-paper/45 transition-colors hover:bg-white/[.06] hover:text-paper"
+                    className="rounded-md px-2.5 py-1 text-xs text-paper/50 transition-colors hover:bg-white/[.06] hover:text-paper"
                   >
                     {result?.best.mix ? "Full mix" : "Reset"}
                   </motion.button>
@@ -826,7 +811,7 @@ export default function ResultPage() {
               </AnimatePresence>
             </div>
             {result?.best.mix_notes?.length ? (
-              <div className="mt-4 rounded-2xl bg-white/[.03] px-4 py-3 text-xs leading-5 text-paper/55">
+              <div className="mt-4 rounded-xl border border-white/[.07] px-4 py-3 text-xs leading-5 text-paper/55">
                 <p className="font-medium text-paper/75">
                   {result.decided_by?.kind === "ai" ? `Mixed by ${ai}` : "Auto-mixed"} for {genre}
                 </p>
@@ -835,26 +820,23 @@ export default function ResultPage() {
                 ))}
               </div>
             ) : null}
-            <motion.div initial="hidden" animate="show" variants={stagger(0.06, 0.5)} className="mt-6 space-y-1">
+            <div className="mt-5 space-y-1">
               {stems.map((s) => {
                 const on = audible(s);
                 const isMuted = muted.includes(s);
                 const c = stemColor[s];
                 return (
-                  <motion.div
+                  <div
                     key={s}
-                    variants={{ hidden: { opacity: 0, x: 16 }, show: { opacity: 1, x: 0, transition: spring } }}
-                    className="flex items-center gap-3 rounded-2xl px-2 py-1 transition-colors hover:bg-white/[.025]"
+                    className="flex items-center gap-3 rounded-xl px-2 py-1 transition-colors hover:bg-white/[.025]"
                   >
                     <motion.div animate={{ opacity: on ? 1 : 0.4 }} className="flex min-w-0 flex-1 items-center gap-3">
-                      <motion.span
-                        animate={{ scale: solo === s ? 1.2 : 1 }}
-                        transition={bouncy}
-                        className="grid size-8 shrink-0 place-items-center rounded-xl"
+                      <span
+                        className="grid size-8 shrink-0 place-items-center rounded-lg transition-colors"
                         style={{ background: alpha(c, on ? 0.14 : 0.05), color: on ? c : "rgba(244,241,234,.4)" }}
                       >
                         <IconFor stem={s} size={14} />
-                      </motion.span>
+                      </span>
                       <span className="flex w-16 items-center gap-1.5 text-xs text-paper/75">
                         {s}
                         {isPlaying && on && (
@@ -881,10 +863,10 @@ export default function ResultPage() {
                         aria-pressed={isMuted}
                         onClick={() => setMuted((m) => (m.includes(s) ? m.filter((x) => x !== s) : [...m, s]))}
                         animate={{
-                          backgroundColor: isMuted ? "rgba(255,138,138,.15)" : "rgba(255,255,255,0)",
+                          backgroundColor: isMuted ? "rgba(255,138,138,.12)" : "rgba(255,255,255,0)",
                           color: isMuted ? "#ff8a8a" : "rgba(244,241,234,.4)",
                         }}
-                        className="grid size-8 place-items-center rounded-full hover:text-paper"
+                        className="grid size-8 place-items-center rounded-lg hover:text-paper"
                       >
                         <AnimatePresence mode="wait" initial={false}>
                           <motion.span
@@ -909,36 +891,33 @@ export default function ResultPage() {
                         animate={{
                           backgroundColor: solo === s ? c : alpha(c, 0),
                           color: solo === s ? "#0a0a0f" : "rgba(244,241,234,.4)",
-                          scale: solo === s ? [1, 1.25, 1] : 1,
                         }}
-                        className="grid size-8 place-items-center rounded-full font-mono text-[11px] font-semibold hover:text-paper"
+                        className="grid size-8 place-items-center rounded-lg font-mono text-[11px] font-semibold hover:text-paper"
                       >
                         S
                       </motion.button>
                     </Tooltip>
-                  </motion.div>
+                  </div>
                 );
               })}
-            </motion.div>
+            </div>
           </motion.div>
         </motion.div>
       </section>
 
-      <ActionBar width="max-w-4xl">
-        <div className="flex items-center justify-between gap-3 p-2.5 pl-3 sm:pl-5">
+      <ActionBar>
+        <div className="flex h-[72px] items-center justify-between gap-3">
           <p className="hidden items-center gap-2.5 text-sm text-paper/50 sm:flex">
-            <motion.span
-              className="inline-flex text-iris"
-              animate={isPlaying ? { rotate: 360 } : { rotate: 0 }}
-              transition={isPlaying ? { duration: 2, repeat: Infinity, ease: "linear" } : spring}
-            >
-              <Repeat size={15} />
-            </motion.span>
+            <Repeat size={15} className="text-paper/45" />
             <span className="text-paper/85">
               <Num value={barsCount} />-bar loop
             </span>
             <span className="size-1 rounded-full bg-paper/20" />
-            <span style={{ color: genreColor[genre] }}>{genre}</span>
+            <span>{genre}</span>
+            <span className="size-1 rounded-full bg-paper/20" />
+            <span className="font-mono text-xs">
+              {formatTime((start / 100) * track.duration)}–{formatTime((end / 100) * track.duration)}
+            </span>
           </p>
           <motion.div layout className="flex w-full gap-2.5 sm:w-auto">
             <motion.button
@@ -951,9 +930,9 @@ export default function ResultPage() {
               <AnimatePresence mode="wait" initial={false}>
                 <motion.span
                   key={String(edit)}
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -10 }}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
                   transition={{ duration: 0.12 }}
                   className="inline-flex items-center gap-2"
                 >
@@ -978,9 +957,9 @@ export default function ResultPage() {
               <AnimatePresence mode="wait" initial={false}>
                 <motion.span
                   key={String(edit)}
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -10 }}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
                   transition={{ duration: 0.12 }}
                 >
                   {edit ? "Save loop" : live ? "Download loop" : saved ? "Update loop" : "Save to library"}

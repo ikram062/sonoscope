@@ -52,7 +52,7 @@ export const getCurrentUserController = async (req: Request, res: Response) => {
     const user = req.user as any;
 
     if (!user) {
-      ApiResponse.unauthorized(res, "User not authenticated");
+      return ApiResponse.unauthorized(res, "User not authenticated");
     }
 
     const currentUser = await getCurrentUser(user.id);

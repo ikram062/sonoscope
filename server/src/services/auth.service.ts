@@ -95,10 +95,8 @@ export const getCurrentUser = async (id: string) => {
       id: true,
       username: true,
       email: true,
-      likedPostIds: true,
-      favoritePostIds: true,
-      readMessagesId: true,
-      conversationsId: true,
+      genre: true,
+      createdAt: true,
     },
   });
 

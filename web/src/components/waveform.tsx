@@ -100,9 +100,6 @@ export function Waveform({
   const regionFill = isSpectrum
     ? "linear-gradient(90deg, rgba(142,240,201,.10), rgba(159,180,255,.08), rgba(230,168,255,.08), rgba(255,194,154,.10))"
     : `linear-gradient(180deg, ${alpha(color, 0.14)}, ${alpha(color, 0.05)})`;
-  const glow = isSpectrum
-    ? "radial-gradient(closest-side, rgba(159,180,255,.22), rgba(230,168,255,.08) 60%, transparent)"
-    : `radial-gradient(closest-side, ${alpha(color, 0.28)}, transparent)`;
   const edge = isSpectrum ? "rgba(255,255,255,.16)" : alpha(color, 0.35);
   const solid = isSpectrum ? "#f4f1ea" : color;
 
@@ -178,7 +175,7 @@ export function Waveform({
       {!compact && label && (
         <div className="mb-6 flex items-center justify-between gap-4 font-mono text-[10px] uppercase tracking-[.2em] text-paper/35">
           <span className="flex min-w-0 items-center gap-2">
-            <span className="size-1.5 shrink-0 rounded-full bg-mint shadow-[0_0_8px_#8ef0c9]" />
+            <span className="size-1.5 shrink-0 rounded-full bg-mint" />
             <span className="truncate">{label}</span>
           </span>
           <span className="shrink-0 tabular-nums text-paper/55">
@@ -207,15 +204,7 @@ export function Waveform({
           </div>
         )}
 
-        {/* Loop region: a soft glow underneath and a tinted window on top. */}
-        <motion.div
-          aria-hidden
-          className="absolute -inset-y-8"
-          initial={false}
-          animate={{ left: `${start - 4}%`, width: `${end - start + 8}%` }}
-          transition={regionTransition}
-          style={{ background: glow }}
-        />
+        {/* Loop region: a tinted window over the selected bars. */}
         <motion.div
           className={`absolute ${compact ? "inset-y-[-4px] rounded-lg" : "inset-y-[-10px] rounded-xl"}`}
           initial={false}
@@ -243,7 +232,7 @@ export function Waveform({
               initial={{ opacity: 0, scaleY: 0 }}
               animate={{ opacity: 1, scaleY: 1 }}
               exit={{ opacity: 0, scaleY: 0 }}
-              className={`pointer-events-none absolute w-[2px] -translate-x-1/2 rounded-full bg-paper shadow-[0_0_14px_2px_rgba(255,255,255,.55)] ${compact ? "inset-y-[-6px]" : "inset-y-[-16px]"}`}
+              className={`pointer-events-none absolute w-[2px] -translate-x-1/2 rounded-full bg-paper ${compact ? "inset-y-[-6px]" : "inset-y-[-16px]"}`}
               style={{ left: headLeft }}
             >
               {!compact && (

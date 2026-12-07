@@ -9,12 +9,9 @@ import { PYTHON, acquireHeavyJob, isPythonReady as scriptReady, pythonScript, re
 // Jobs live in memory and their files in the OS temp dir; both are dropped
 // on DELETE, after JOB_TTL_MS, or when the server restarts.
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
-const SCRIPT = path.join(repoRoot, 'stems', 'separate.py')
-const PYTHON = process.env.STEMS_PYTHON ?? process.platform === 'win32'
-    ? path.join(repoRoot, 'stems', '.venv', 'Scripts', 'python.exe')
-    : path.join(repoRoot, 'stems', '.venv', 'bin', 'python')
-const WORK_ROOT = path.join(os.tmpdir(), 'sonoscope-stems')
+const SCRIPT = pythonScript('separate.py')
+// One folder per port, so a second server (e.g. a test instance) never wipes this one's jobs.
+const WORK_ROOT = path.join(os.tmpdir(), `sonoscope-stems-${process.env.PORT ?? '3000'}`)
 const JOB_TTL_MS = 60 * 60 * 1000
 
 export const STEM_NAMES = ['vocals', 'drums', 'bass', 'guitar', 'piano', 'other'] as const

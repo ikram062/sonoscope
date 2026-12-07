@@ -7,7 +7,11 @@ import { fileURLToPath } from 'node:url'
 // two at once just makes both slow).
 
 export const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
-export const PYTHON = process.env.STEMS_PYTHON ?? path.join(repoRoot, 'stems', '.venv', 'bin', 'python')
+export const PYTHON =
+  process.env.STEMS_PYTHON ??
+  (process.platform === 'win32'
+    ? path.join(repoRoot, 'stems', '.venv', 'Scripts', 'python.exe')
+    : path.join(repoRoot, 'stems', '.venv', 'bin', 'python'))
 
 export function pythonScript(name: string) {
   return path.join(repoRoot, 'stems', name)

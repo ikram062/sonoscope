@@ -1,14 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { AnimatePresence, motion, useSpring, useTransform } from "motion/react";
-import { ArrowLeft, Check, CircleAlert } from "lucide-react";
-import { Mark } from "../../components/brand/logo";
-import { RadialVisualizer } from "../../components/fx/radial-visualizer";
-import { ScopeCorners } from "../../components/fx/scope";
+import { AnimatePresence, motion, useSpring } from "motion/react";
+import { ArrowLeft, Check, CircleAlert, FileAudio, LoaderCircle } from "lucide-react";
+import { Waveform } from "../../components/waveform";
 import { Eyebrow, Num, Serif } from "../../components/ui";
 import { btn } from "../../lib/styles";
-import { genreColor } from "../../lib/sonoscope";
-import { bouncy, easeOutExpo, fadeUp, press, spring, stagger } from "../../lib/motion";
+import { alpha, demoWave, formatTime, genreColor, palette } from "../../lib/sonoscope";
+import { fadeUp, stagger } from "../../lib/motion";
 import {
   deleteAnalysis,
   estimateAnalysisSeconds,
@@ -26,6 +24,8 @@ export type AnalysisState = {
   /** The uploaded song. History state can hold a File, so it survives this navigation. */
   file?: File;
 };
+
+const PLACEHOLDER_WAVE = demoWave(7, 120);
 
 // One upload per visit to this page. React's dev mode mounts effects twice, so
 // without this the song would be uploaded twice (and the second rejected as busy).
@@ -88,8 +88,8 @@ export default function ProcessingPage() {
   }, [state.file, genre, location.key]);
 
   const stages = [
-    { label: "Separating stems", detail: "Vocals, drums, bass, keys" },
-    { label: "Mapping repetition", detail: "Tempo, bars and sections that recur" },
+    { label: "Separating stems", detail: "Vocals, drums, bass, guitar, piano, other" },
+    { label: "Mapping repetition", detail: "Tempo, bars and the sections that recur" },
     { label: "Measuring loops", detail: "Every 4- and 8-bar section: stems, groove, seams" },
     { label: `AI picking a ${genre} loop`, detail: "A loopable section to build on, and its mix · up to 2 min" },
   ];
@@ -110,8 +110,8 @@ export default function ProcessingPage() {
           ? 90 + 9 * (1 - Math.exp(-deciding / 45)) // eases toward 99% over the AI step's ~2 min
           : ([0, 82, 86][stageIndex] ?? 96);
 
-  const smooth = useSpring(4, { stiffness: 60, damping: 20 });
-  const width = useTransform(smooth, (v) => `${v}%`);
+  // Drives the scan across the waveform without re-renders.
+  const smooth = useSpring(2, { stiffness: 60, damping: 20 });
   useEffect(() => smooth.set(p), [p, smooth]);
 
   const done = job?.status === "done";
@@ -125,6 +125,7 @@ export default function ProcessingPage() {
   }, [done, job, navigate, state]);
 
   const current = Math.min(stageIndex, stages.length - 1);
+  const accent = genreColor[genre] ?? palette.mint;
   const cancel = () => {
     if (jobId.current) void deleteAnalysis(jobId.current);
     navigate("/upload");
@@ -132,10 +133,12 @@ export default function ProcessingPage() {
 
   if (error) {
     return (
-      <section className="mx-auto flex min-h-[calc(100vh-6rem)] max-w-xl flex-col items-center justify-center px-5 pb-16 pt-4 text-center">
-        <motion.div variants={fadeUp} className="glass w-full rounded-[28px] bg-ink-2/50 p-8">
-          <CircleAlert size={28} className="mx-auto text-danger" />
-          <h1 className="mt-5 text-2xl font-semibold tracking-[-.03em]">
+      <section className="container-page flex min-h-[calc(100vh-4rem)] flex-col justify-center py-12">
+        <motion.div variants={fadeUp} className="glass mx-auto w-full max-w-lg rounded-2xl p-8 text-center">
+          <span className="mx-auto grid size-11 place-items-center rounded-full border border-danger/30 bg-danger/10 text-danger">
+            <CircleAlert size={20} />
+          </span>
+          <h1 className="mt-5 text-2xl font-medium tracking-[-.03em]">
             {error.type === "NoTrack" ? "Nothing to analyze" : "The analysis didn't finish"}
           </h1>
           <p className="mt-3 text-sm leading-6 text-paper/55">{error.message}</p>
@@ -149,176 +152,121 @@ export default function ProcessingPage() {
   }
 
   return (
-    <section className="mx-auto flex min-h-[calc(100vh-6rem)] max-w-3xl flex-col items-center justify-center px-5 pb-16 pt-4">
-      <motion.div
-        variants={{
-          hidden: { scale: 0.6, opacity: 0 },
-          show: { scale: 1, opacity: 1, transition: { duration: 1.1, ease: easeOutExpo } },
-        }}
-        className="relative grid place-items-center"
-      >
-        <div aria-hidden className="absolute size-[420px] bg-[radial-gradient(closest-side,rgba(230,168,255,.22),rgba(159,180,255,.08)_55%,transparent)]" />
-        <ScopeCorners inset={-8} size={16} />
-        <RadialVisualizer size={340} energy={0.6 + (p / 100) * 0.4} done={done} />
-        <div className="absolute grid place-items-center">
-          <AnimatePresence mode="wait">
-            {done ? (
-              <motion.span
-                key="done"
-                initial={{ scale: 0, rotate: -120 }}
-                animate={{ scale: 1, rotate: 0 }}
-                transition={bouncy}
-                className="grid size-20 place-items-center rounded-full bg-spectrum text-on-accent shadow-[0_0_60px_rgba(230,168,255,.6)]"
-              >
-                <Check size={34} strokeWidth={2.5} />
-              </motion.span>
-            ) : (
-              <motion.span key="mark" exit={{ scale: 0, opacity: 0, rotate: 90 }} transition={{ duration: 0.25 }}>
-                <Mark size={84} animated glow speed={2.6} />
-              </motion.span>
-            )}
-          </AnimatePresence>
-        </div>
-      </motion.div>
-
-      <motion.div variants={stagger(0.08, 0.3)} className="mt-6 text-center">
-        <motion.div variants={fadeUp} className="flex justify-center">
-          <Eyebrow>{done ? "Got it" : "Sonoscope is listening"}</Eyebrow>
+    <section className="container-page flex min-h-[calc(100vh-4rem)] flex-col justify-center py-12">
+      <motion.div variants={stagger(0.08)} className="mx-auto w-full max-w-2xl">
+        <motion.div variants={fadeUp}>
+          <Eyebrow>{done ? "Analysis complete" : "Analyzing"}</Eyebrow>
         </motion.div>
-        <motion.h1 variants={fadeUp} className="mt-5 text-4xl font-semibold tracking-[-.055em] sm:text-6xl">
+        <motion.h1 variants={fadeUp} className="mt-4 text-4xl font-medium tracking-[-.035em] sm:text-5xl">
           <AnimatePresence mode="wait" initial={false}>
             <motion.span
               key={String(done)}
               className="inline-block"
-              initial={{ y: 20, opacity: 0 }}
-              animate={{ y: 0, opacity: 1 }}
-              exit={{ y: -20, opacity: 0 }}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
             >
               {done ? (
                 <>
-                  Your loop is <Serif spectrum>ready.</Serif>
+                  Your loop is <Serif>ready.</Serif>
                 </>
               ) : (
                 <>
-                  Finding the <Serif spectrum>pocket</Serif>
+                  Finding the <Serif>pocket.</Serif>
                 </>
               )}
             </motion.span>
           </AnimatePresence>
         </motion.h1>
-        <motion.p variants={fadeUp} className="mt-4 flex items-center justify-center gap-2 truncate text-sm text-paper/45">
-          <span className="truncate">{state.fileName ?? "Your track"}</span>
-          <span className="size-1 shrink-0 rounded-full bg-paper/25" />
-          <span style={{ color: genreColor[genre] }}>{genre}</span>
+        <motion.p variants={fadeUp} className="mt-3 text-paper/50">
+          Separating the stems takes most of the time, about {Math.max(1, Math.round(estimate / 60))} min for this
+          track. You can leave this tab open.
         </motion.p>
-      </motion.div>
 
-      <motion.div
-        variants={{
-          hidden: { opacity: 0, y: 30, scale: 0.97 },
-          show: { opacity: 1, y: 0, scale: 1, transition: { ...spring, delay: 0.5 } },
-        }}
-        className="glass mt-10 w-full rounded-[28px] bg-ink-2/50 p-5 sm:p-7"
-      >
-        <div className="flex items-end justify-between gap-4">
-          <span className="relative h-5 flex-1 overflow-hidden text-sm text-paper/60">
-            <AnimatePresence mode="popLayout" initial={false}>
-              <motion.span
-                key={done ? "done" : current}
-                className="absolute inset-0 truncate"
-                initial={{ y: 18, opacity: 0 }}
-                animate={{ y: 0, opacity: 1 }}
-                exit={{ y: -18, opacity: 0 }}
-              >
-                {done
-                  ? "Done — opening your loop"
-                  : stageIndex === 0
-                    ? `${stages[0].label}… ${Math.floor(elapsed)} s`
-                    : stages[current].label + "…"}
-              </motion.span>
-            </AnimatePresence>
-          </span>
-          <span className="text-3xl font-semibold leading-none tracking-[-.04em] text-paper/90">
-            <Num value={Math.floor(p)} suffix="%" />
-          </span>
-        </div>
-        <div
-          role="progressbar"
-          aria-valuenow={Math.floor(p)}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          className="relative mt-4 h-1.5 overflow-hidden rounded-full bg-white/[.07]"
-        >
-          <motion.div
-            className="relative h-full overflow-hidden rounded-full bg-spectrum shadow-[0_0_18px_rgba(159,180,255,.8)]"
-            style={{ width }}
-          >
-            <motion.span
-              className="absolute inset-y-0 w-20 bg-gradient-to-r from-transparent via-white/80 to-transparent"
-              animate={{ x: ["-5rem", "48rem"] }}
-              transition={{ duration: 1.4, repeat: Infinity, ease: "easeInOut" }}
+        <motion.div variants={fadeUp} className="glass mt-10 rounded-2xl">
+          {/* Track */}
+          <div className="flex items-center gap-3 border-b border-white/[.06] px-5 py-4">
+            <span
+              className="grid size-9 shrink-0 place-items-center rounded-lg"
+              style={{ background: alpha(accent, 0.14), color: accent }}
+            >
+              <FileAudio size={16} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-medium text-paper/90">{state.fileName ?? "Your track"}</p>
+              <p className="mt-0.5 text-xs text-paper/45">
+                {genre}
+                {state.duration ? ` · ${formatTime(state.duration)}` : ""}
+              </p>
+            </div>
+            <span className="text-2xl font-medium leading-none tracking-[-.03em] text-paper/90">
+              <Num value={Math.floor(p)} suffix="%" />
+            </span>
+          </div>
+
+          <div className="px-5 pb-5 pt-4">
+            <Waveform
+              compact
+              framed={false}
+              bars={state.bars ?? PLACEHOLDER_WAVE}
+              start={0}
+              end={100}
+              duration={state.duration || 1}
+              color={palette.mint}
+              playhead={smooth}
             />
-          </motion.div>
-        </div>
+            <div
+              role="progressbar"
+              aria-label="Analysis progress"
+              aria-valuenow={Math.floor(p)}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              className="sr-only"
+            />
+          </div>
 
-        <motion.ol variants={stagger(0.08, 0.7)} className="mt-7 grid gap-4 sm:grid-cols-4 sm:gap-3">
-          {stages.map((s, i) => {
-            const isDone = i < current || done;
-            const active = i === current && !done;
-            return (
-              <motion.li
-                key={i}
-                variants={{ hidden: { opacity: 0, y: 12 }, show: { opacity: 1, y: 0, transition: spring } }}
-                className="flex items-start gap-3 sm:flex-col sm:gap-2.5"
-              >
-                <motion.span
-                  animate={{
-                    backgroundColor: isDone ? "#8ef0c9" : "rgba(142,240,201,0)",
-                    borderColor: isDone || active ? "#8ef0c9" : "rgba(255,255,255,.15)",
-                    scale: active ? [1, 1.12, 1] : 1,
-                  }}
-                  transition={active ? { scale: { duration: 1, repeat: Infinity } } : spring}
-                  className="grid size-6 shrink-0 place-items-center rounded-full border text-on-accent"
-                >
-                  <AnimatePresence mode="wait">
-                    {isDone ? (
-                      <motion.span key="c" initial={{ scale: 0, rotate: -90 }} animate={{ scale: 1, rotate: 0 }} transition={bouncy}>
-                        <Check size={13} strokeWidth={3} />
-                      </motion.span>
-                    ) : active ? (
-                      <motion.span
-                        key="a"
-                        className="size-2 rounded-full bg-mint"
-                        initial={{ scale: 0 }}
-                        animate={{ scale: [1, 0.5, 1] }}
-                        exit={{ scale: 0 }}
-                        transition={{ duration: 1, repeat: Infinity }}
-                      />
-                    ) : null}
-                  </AnimatePresence>
-                </motion.span>
-                <div>
-                  <motion.p
-                    animate={{ color: isDone || active ? "rgba(244,241,234,.92)" : "rgba(244,241,234,.35)" }}
-                    className="text-sm"
+          {/* Stages */}
+          <ol className="divide-y divide-white/[.06] border-t border-white/[.06]">
+            {stages.map((s, i) => {
+              const isDone = i < current || done;
+              const active = i === current && !done;
+              return (
+                <li key={s.label} className="flex items-center gap-3.5 px-5 py-3.5">
+                  <span
+                    className={`grid size-6 shrink-0 place-items-center rounded-full border transition-colors ${isDone ? "border-mint/40 bg-mint/10 text-mint" : active ? "border-white/20 text-paper/80" : "border-white/[.1] text-paper/25"}`}
                   >
-                    {s.label}
-                  </motion.p>
-                  <p className="mt-0.5 text-xs text-paper/30">{s.detail}</p>
-                </div>
-              </motion.li>
-            );
-          })}
-        </motion.ol>
-      </motion.div>
+                    {isDone ? (
+                      <Check size={13} strokeWidth={2.5} />
+                    ) : active ? (
+                      <LoaderCircle size={13} className="animate-spin" />
+                    ) : (
+                      <span className="size-1 rounded-full bg-current" />
+                    )}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className={`text-sm transition-colors ${isDone || active ? "text-paper/90" : "text-paper/40"}`}>
+                      {s.label}
+                    </p>
+                    <p className="mt-0.5 truncate text-xs text-paper/35">{s.detail}</p>
+                  </div>
+                  <span className="hidden font-mono text-[11px] text-paper/30 sm:block">
+                    {isDone ? "Done" : active ? (i === 0 ? `${Math.floor(elapsed)} s` : "In progress") : "Queued"}
+                  </span>
+                </li>
+              );
+            })}
+          </ol>
+        </motion.div>
 
-      <motion.div
-        variants={{ hidden: { opacity: 0 }, show: { opacity: 1, transition: { delay: 1 } } }}
-        className="mt-6 flex justify-center"
-      >
-        <motion.button {...press} type="button" onClick={cancel} className={btn.ghost}>
-          Cancel
-        </motion.button>
+        <motion.div variants={fadeUp} className="mt-5 flex items-center justify-between gap-4">
+          <p className="truncate text-xs text-paper/35">
+            {done ? "Opening your loop…" : (job?.stageLabel ?? "Uploading your track…")}
+          </p>
+          <button type="button" onClick={cancel} className={btn.ghost}>
+            Cancel
+          </button>
+        </motion.div>
       </motion.div>
     </section>
   );
