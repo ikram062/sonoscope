@@ -10,9 +10,11 @@ import {
   FileAudio,
   Headphones,
   Info,
+  Lock,
   RotateCcw,
   Scissors,
   SlidersHorizontal,
+  Sparkles,
   Split,
   Trash2,
   Upload,
@@ -23,6 +25,8 @@ import {
 import { AnalysisVisual } from "../../components/analysis-visual";
 import { Waveform } from "../../components/waveform";
 import { ActionBar, EqBars, Eyebrow, IconFor, Meter, Num, PlayButton, Serif } from "../../components/ui";
+import { Link } from "react-router-dom";
+import { PLAN_NAME, refreshBilling, remaining, useBilling } from "../../lib/billing-api";
 import { btn } from "../../lib/styles";
 import { alpha, demoWave, formatBytes, formatTime, stemColor } from "../../lib/sonoscope";
 import { bouncy, easeOutExpo, fadeUp, press, spring, stagger } from "../../lib/motion";
@@ -32,6 +36,7 @@ import {
   deleteSeparation,
   estimateSeconds,
   getSeparation,
+  isPlanError,
   startSeparation,
   type StemJob,
   type StemKey,
@@ -60,6 +65,9 @@ const label = (k: StemKey) => k[0].toUpperCase() + k.slice(1);
 
 type Phase = "idle" | "uploading" | "running" | "done" | "error";
 
+/** "Your plan doesn't cover this", as opposed to "something broke". */
+const isPlanType = (type: string | undefined) => type === "LimitReached" || type === "PlanRequired";
+
 /* ---------- Small pieces ---------- */
 
 function Segmented<T extends string | number | null>({
@@ -68,12 +76,15 @@ function Segmented<T extends string | number | null>({
   onChange,
   disabled,
   id,
+  onLocked,
 }: {
-  options: { label: string; value: T; hint?: string }[];
+  options: { label: string; value: T; hint?: string; locked?: boolean }[];
   value: T;
   onChange: (v: T) => void;
   disabled?: boolean;
   id: string;
+  /** A locked option was clicked: the plan doesn't include it. */
+  onLocked?: (v: T) => void;
 }) {
   return (
     <div role="radiogroup" className={`flex flex-wrap gap-1 rounded-full border border-white/[.08] bg-white/[.02] p-1 ${disabled ? "opacity-40" : ""}`}>
@@ -86,13 +97,16 @@ function Segmented<T extends string | number | null>({
             role="radio"
             aria-checked={on}
             disabled={disabled}
-            onClick={() => onChange(o.value)}
-            className={`relative h-8 rounded-full px-3.5 text-xs transition-colors ${on ? "text-on-accent" : "text-paper/55 hover:text-paper"}`}
+            onClick={() => (o.locked ? onLocked?.(o.value) : onChange(o.value))}
+            className={`relative h-8 rounded-full px-3.5 text-xs transition-colors ${on ? "text-on-accent" : o.locked ? "text-paper/35 hover:text-paper/60" : "text-paper/55 hover:text-paper"}`}
           >
             {on && (
               <motion.span layoutId={`seg-${id}`} transition={spring} className="absolute inset-0 rounded-full bg-paper" />
             )}
-            <span className="relative">{o.label}</span>
+            <span className="relative flex items-center gap-1.5">
+              {o.locked && <Lock size={11} />}
+              {o.label}
+            </span>
           </button>
         );
         return o.hint ? (
@@ -520,6 +534,14 @@ export default function StemsPage() {
   const [error, setError] = useState<{ type: string; message: string } | null>(null);
   const [startedAt, setStartedAt] = useState(0);
   const jobId = useRef<string | null>(null);
+  // The plan: separations left this month, and how long a separation may be.
+  const { billing } = useBilling();
+  const runs = billing?.usage.separations ?? null;
+  const runsLeft = runs ? remaining(runs) : null;
+  const outOfRuns = runsLeft === 0;
+  const [planNote, setPlanNote] = useState<string | null>(null);
+  const maxClip = billing?.limits.separationSeconds ?? null;
+  const lengths = LENGTHS.map((l) => (maxClip !== null && (l.value === null || l.value > maxClip) ? { ...l, locked: true } : l));
 
   // User audio shouldn't outlive the session: drop the server copy on leave.
   useEffect(() => {
@@ -543,6 +565,7 @@ export default function StemsPage() {
         if (next.status === "done") {
           setJob(next);
           setPhase("done");
+          void refreshBilling();
         } else if (next.status === "error") {
           setError(next.error ?? { type: "Error", message: "Separation failed" });
           setPhase("error");
@@ -614,7 +637,7 @@ export default function StemsPage() {
       setPhase("running");
     } catch (e) {
       setError({ type: e instanceof StemApiError ? e.type : "Error", message: (e as Error).message });
-      setPhase("error");
+      setPhase(isPlanError(e) ? "idle" : "error");
     }
   };
 
@@ -648,7 +671,19 @@ export default function StemsPage() {
 
           <motion.div variants={fadeUp} className="glass space-y-5 rounded-[26px] bg-ink-2/40 p-5 sm:p-6">
             <Setting icon={<Scissors size={12} />} title="Length">
-              <Segmented id="len" options={LENGTHS} value={clip} onChange={setClip} disabled={busy || phase === "done"} />
+              <Segmented
+                id="len"
+                options={lengths}
+                value={clip}
+                onChange={(v) => {
+                  setClip(v);
+                  setPlanNote(null);
+                }}
+                onLocked={() =>
+                  setPlanNote(`Whole songs come with a paid plan. On ${PLAN_NAME[billing?.plan ?? "FREE"]}, separate a clip of up to ${maxClip} s.`)
+                }
+                disabled={busy || phase === "done"}
+              />
             </Setting>
             <Setting icon={<Cpu size={12} />} title="Device">
               <Segmented id="dev" options={DEVICES} value={device} onChange={setDevice} disabled={busy || phase === "done"} />
@@ -720,8 +755,27 @@ export default function StemsPage() {
           </AnimatePresence>
 
           <AnimatePresence>
-            {(error || lengthProblem) && (
+            {(planNote || isPlanType(error?.type)) && !lengthProblem ? (
               <motion.div
+                key="plan"
+                role="status"
+                initial={{ opacity: 0, height: 0, marginTop: 0 }}
+                animate={{ opacity: 1, height: "auto", marginTop: 14 }}
+                exit={{ opacity: 0, height: 0, marginTop: 0 }}
+                transition={spring}
+                className="overflow-hidden"
+              >
+                <p className="flex flex-wrap items-start gap-x-2 gap-y-1 text-sm text-paper/65">
+                  <Sparkles size={15} className="mt-0.5 shrink-0 text-orchid" />
+                  <span className="flex-1">{error && isPlanType(error.type) ? error.message : planNote}</span>
+                  <Link to="/pricing" className="text-orchid hover:underline">
+                    See plans
+                  </Link>
+                </p>
+              </motion.div>
+            ) : (error || lengthProblem) && (
+              <motion.div
+                key="error"
                 role="alert"
                 initial={{ opacity: 0, height: 0, marginTop: 0 }}
                 animate={{ opacity: 1, height: "auto", marginTop: 14 }}
@@ -757,10 +811,25 @@ export default function StemsPage() {
                   ? `${clip ? `First ${Math.round(effectiveSeconds)} s` : "Full song"} · ${device === "auto" ? "auto device" : "CPU"}`
                   : "Choose a song to separate"}
             </p>
+            {!busy && runs && runs.limit !== null && (
+              <Link
+                to="/account/plan"
+                className="hidden shrink-0 text-right text-xs leading-[1.35] text-paper/45 transition-colors hover:text-paper/70 sm:block"
+              >
+                <span className={`font-mono ${outOfRuns ? "text-danger" : "text-paper/80"}`}>{runsLeft}</span>
+                <span className="text-paper/35"> / {runs.limit}</span>
+                <br />
+                separations left
+              </Link>
+            )}
             {busy ? (
               <motion.button {...press} type="button" onClick={cancel} className={`${btn.secondary} w-full sm:w-auto`}>
                 <X size={16} /> Cancel
               </motion.button>
+            ) : outOfRuns ? (
+              <Link to="/pricing" className={`${btn.primary} w-full sm:w-auto sm:px-7`}>
+                <Sparkles size={15} /> Get more separations
+              </Link>
             ) : (
               <motion.button
                 {...(canStart ? press : {})}

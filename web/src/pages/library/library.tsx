@@ -4,7 +4,7 @@ import { AnimatePresence, motion, useAnimationFrame, useMotionValue, type Motion
 import Menu from "@mui/material/Menu";
 import MenuItem from "@mui/material/MenuItem";
 import Tooltip from "@mui/material/Tooltip";
-import { ArrowDownWideNarrow, Check, CircleAlert, Download, Library, Plus, Search, SearchX, Trash2, X } from "lucide-react";
+import { ArrowDownWideNarrow, ArrowUpRight, Check, CircleAlert, Download, Library, Plus, Search, SearchX, Trash2, X } from "lucide-react";
 import { Waveform } from "../../components/waveform";
 import { Footer } from "../../components/shell";
 import { EqBars, Eyebrow, KeyName, Num, PlayButton, Serif } from "../../components/ui";
@@ -12,6 +12,8 @@ import { btn } from "../../lib/styles";
 import { demoWave, formatTime, genreColor, palette } from "../../lib/sonoscope";
 import { fadeUp, press, spring, stagger } from "../../lib/motion";
 import { deleteLoop, genreLabel, listLoops, type SavedLoop } from "../../lib/library-api";
+import { wavRate } from "../../lib/use-stem-player";
+import { PLAN_NAME, refreshBilling, useBilling } from "../../lib/billing-api";
 
 /** A saved loop as the cards show it. */
 type Item = SavedLoop & { genreName: string; color: string; added: string; savedAt: number };
@@ -48,19 +50,6 @@ function fit(peaks: number[], n: number) {
 /** Cloudinary serves a file as a download with fl_attachment. */
 const downloadUrl = (url: string, name: string) =>
   url.replace("/upload/", `/upload/fl_attachment:${encodeURIComponent(name.replace(/[^\w -]+/g, "").trim() || "loop")}/`);
-
-/** A WAV's sample rate, from its fmt chunk; null if it isn't a WAV. */
-function wavRate(data: ArrayBuffer): number | null {
-  const v = new DataView(data);
-  const tag = (o: number) => String.fromCharCode(v.getUint8(o), v.getUint8(o + 1), v.getUint8(o + 2), v.getUint8(o + 3));
-  if (data.byteLength < 12 || tag(0) !== "RIFF" || tag(8) !== "WAVE") return null;
-  for (let o = 12; o + 8 <= data.byteLength; ) {
-    const size = v.getUint32(o + 4, true);
-    if (tag(o) === "fmt " && o + 16 <= data.byteLength) return v.getUint32(o + 12, true);
-    o += 8 + size + (size & 1);
-  }
-  return null;
-}
 
 /**
  * Gapless looped preview of saved samples: each is decoded once, then played
@@ -187,7 +176,7 @@ function LoopCard({
   return (
     <motion.div
       animate={{ opacity: deleting ? 0.4 : 1 }}
-      className="glass group flex h-full flex-col overflow-hidden rounded-2xl transition-colors hover:border-white/[.14]"
+      className="glass group relative flex h-full flex-col overflow-hidden rounded-2xl transition-colors hover:border-white/[.14]"
     >
       <div className="relative border-b border-white/[.06] bg-white/[.015] px-4 pb-14 pt-6">
         <Waveform
@@ -264,10 +253,21 @@ function LoopCard({
       </div>
       <div className="flex flex-1 flex-col px-4 py-4">
         <div className="flex items-start justify-between gap-3">
-          <h2 className="min-w-0 truncate font-medium tracking-[-.01em] text-paper/90" title={item.title}>
-            {item.title}
+          <h2 className="flex min-w-0 items-center gap-1 font-medium tracking-[-.01em] text-paper/90" title={item.title}>
+            {/* The whole card opens the loop's page; its buttons sit above this link. */}
+            <Link
+              to={`/library/${item.id}`}
+              className="truncate rounded-sm after:absolute after:inset-0 after:rounded-2xl focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-white/40"
+            >
+              {item.title}
+            </Link>
+            <ArrowUpRight
+              aria-hidden
+              size={15}
+              className="shrink-0 -translate-x-1 text-paper/60 opacity-0 transition-[opacity,translate] duration-200 group-hover:translate-x-0 group-hover:opacity-100"
+            />
           </h2>
-          <span className="shrink-0 text-xs text-paper/40">{item.added}</span>
+          <span className="mt-0.5 shrink-0 text-xs text-paper/40">{item.added}</span>
         </div>
         <div className="mt-3 flex items-center gap-2.5 text-xs">
           <span className="flex items-center gap-1.5 text-paper/70">
@@ -342,8 +342,14 @@ export default function LibraryPage() {
     if (!(await preview.play(item.id, item.sample))) setPlaying((p) => (p === item.id ? null : p));
   };
 
+  // Room left on the plan's library.
+  const billing = useBilling().billing;
+  const limit = billing?.usage.savedLoops.limit ?? null;
+  const room = limit !== null && loops ? Math.max(0, limit - loops.length) : null;
+
   const remove = async (item: Item) => {
     await deleteLoop(item.id);
+    void refreshBilling();
     if (playing === item.id) {
       preview.stop();
       setPlaying(null);
@@ -367,6 +373,19 @@ export default function LibraryPage() {
                 <Num value={items.length} />
               </span>{" "}
               {items.length === 1 ? "loop" : "loops"} saved from your analyses.
+              {room !== null && billing && (
+                <>
+                  {" "}
+                  <Link
+                    to={room === 0 ? "/pricing" : "/account/plan"}
+                    className={`transition-colors ${room === 0 ? "text-danger hover:text-danger/80" : "text-paper/40 hover:text-paper/70"}`}
+                  >
+                    {room === 0
+                      ? `Your library is full on ${PLAN_NAME[billing.plan]}.`
+                      : `Room for ${room} more on ${PLAN_NAME[billing.plan]}.`}
+                  </Link>
+                </>
+              )}
             </motion.p>
           </div>
         </motion.div>

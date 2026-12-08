@@ -97,6 +97,7 @@ export const getCurrentUser = async (id: string) => {
       email: true,
       genre: true,
       createdAt: true,
+      plan: true,
     },
   });
 

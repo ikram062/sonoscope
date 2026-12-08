@@ -334,7 +334,11 @@ The result page shows who decided ("Chosen by Gemini" or "Chosen by Claude", wit
     "repeats": 6,              // times this material occurs in the song (1 = only here)
     "reason": "This section repeats 6 times and has …, a strong Hip-Hop pick.",
     "reasons": ["Loops cleanly: no jump at the seam", "Low vocal bleed"],
-    "loop_stems": ["DRUMS", "BASS"]   // Prisma StemType values that carry the loop, loudest first
+    "loop_stems": ["DRUMS", "BASS"],  // Prisma StemType values that carry the loop, loudest first
+    "factors": [               // the score, factor by factor (the result page's "What Sonoscope AI weighed")
+      { "key": "seam", "label": "Seamless wrap", "value": 0.89, "weight": 0.16, "beats": 0.76 }
+    ],                         // value 0-1; weight: share of the genre's weighting; beats: share of the other windows it beats
+    "considered": 104          // how many 4/8-bar windows were weighed
   },
   "candidates": [ /* up to top_k (3) items like `best`, best first; candidates[0] == best */ ],
   "grid": {                    // the whole song's beat grid, for the metronome and bar lines wherever the loop is moved
@@ -350,6 +354,21 @@ When an AI decided, `best.reason`, `reasons`, `score` (its 0–100 genre match),
 `analyze.py` adds `"files"` (absolute paths of the WAVs). The server strips it and returns URLs instead.
 
 Mapping onto Prisma `Sonofile`: `loopStart` = `best.start`, `loopEnd` = `best.end`, `reason` = `best.reason`, `loopStems` = `best.loop_stems`, `genre` = `genre`.
+
+## Genre detection (`genre.py`)
+
+The upload page suggests a genre for the track before it's analysed. The web app cuts up to three 30 s excerpts (15-85% of the way through, mono, 16 kHz) and posts them to `POST /api/song/genre`, which runs:
+
+```bash
+python stems/genre.py song.mp3 [--json]
+# POP (POP, 74%) in 5.5 s: K-pop 30%, Ballad 21%, Contemporary R&B 20%, Dance-pop 18%
+```
+
+It uses MTG's [MAEST](https://huggingface.co/mtg-upf/discogs-maest-30s-pw-129e) (a spectrogram transformer trained to tag music with 400 Discogs styles; weights ~350 MB, fetched once into the Hugging Face cache, **CC BY-NC-SA 4.0: non-commercial use only**). The styles' activations are folded into the app's genres (`SPLIT` maps the styles that straddle two, e.g. Dance-pop and Synth-pop to Pop, Jazzy Hip-Hop to Lo-Fi); Rock, Jazz and everything else are filed under Other. Below 40% the app shows the guess without selecting it.
+
+The server prefers what it hears; when the model isn't sure it falls back to the Apple Music catalogue's genre, if the file name names the artist and the title (see `server/src/services/songinfo.services.ts`). On 13 full songs it named the expected genre for 11; the misses were R&B heard as Hip-Hop (Khalid) and an electronic track heard as R&B. Instrumentals of pop songs tend to read as Electronic (Downtempo, Chillwave): without the vocal, they are.
+
+LAION's CLAP was tried first and dropped: `laion/larger_clap_music`'s published weights are an untrained initialisation (every text prompt embeds to the same vector), and the general `clap-htsat-fused` scored near chance zero-shot on this set.
 
 ## `analyze.py` output
 

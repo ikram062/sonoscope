@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { motion, useAnimationFrame, useInView, useMotionValue } from "motion/react";
 import { ArrowRight, AudioLines, FileAudio, Sparkles, Upload } from "lucide-react";
@@ -6,10 +6,13 @@ import { Footer } from "../../components/shell";
 import { SoundField } from "../../components/fx/sound-field";
 import { usePreferences } from "../../lib/preferences";
 import { Waveform } from "../../components/waveform";
-import { Eyebrow, IconFor, Num, PlayButton, Serif } from "../../components/ui";
+import { Eyebrow, IconFor, Num, PlayButton, Serif, Toast } from "../../components/ui";
 import { btn } from "../../lib/styles";
 import { alpha, demoWave, genreColor, genres, palette, stemColor } from "../../lib/sonoscope";
 import { easeOutExpo, fadeUp, stagger } from "../../lib/motion";
+import { PlanCards, PlanCardsSkeleton } from "../../components/plans";
+import { loadPlans, type Catalogue } from "../../lib/billing-api";
+import { usePlanChange } from "../../lib/use-plan-change";
 
 const LOOP = { start: 30, end: 47 };
 const HERO_WAVE = demoWave(1, 88);
@@ -454,6 +457,57 @@ function Features() {
   );
 }
 
+/* ---------- Plans ---------- */
+
+function Plans() {
+  const [catalogue, setCatalogue] = useState<Catalogue | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const { actionFor, current } = usePlanChange(setToast);
+  useEffect(() => {
+    loadPlans()
+      .then(setCatalogue)
+      .catch(() => setFailed(true));
+  }, []);
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 3200);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  // No server, no prices to show: leave the section out.
+  if (failed) return null;
+  return (
+    <section id="plans" className="scroll-mt-24 border-t border-white/[.06] py-24">
+      <div className="container-page">
+        <motion.div {...reveal} variants={stagger(0.06)} className="flex flex-wrap items-end justify-between gap-6">
+          <div className="max-w-2xl">
+            <motion.div variants={fadeUp}>
+              <Eyebrow>Plans</Eyebrow>
+            </motion.div>
+            <motion.h2 variants={fadeUp} className="mt-4 text-4xl font-medium leading-[1.05] tracking-[-.04em] sm:text-5xl">
+              Free to start, <Serif>built to dig.</Serif>
+            </motion.h2>
+          </div>
+          <motion.div variants={fadeUp}>
+            <Link to="/pricing" className="inline-flex items-center gap-1.5 text-sm text-paper/60 transition-colors hover:text-paper">
+              Compare plans <ArrowRight size={14} />
+            </Link>
+          </motion.div>
+        </motion.div>
+        <div className="mt-12">
+          {catalogue ? (
+            <PlanCards plans={catalogue.plans} currency={catalogue.currency} current={current} actionFor={actionFor} reveal />
+          ) : (
+            <PlanCardsSkeleton />
+          )}
+        </div>
+      </div>
+      <Toast message={toast} />
+    </section>
+  );
+}
+
 /* ---------- Closing CTA ---------- */
 
 function Closing() {
@@ -490,6 +544,7 @@ export default function HomePage() {
       <Capabilities />
       <HowItWorks />
       <Features />
+      <Plans />
       <Closing />
       <Footer />
     </>

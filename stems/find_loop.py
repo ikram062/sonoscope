@@ -988,7 +988,7 @@ def find_loop(
             "section_starts": section_starts,
             "bar_sim": bar_sim,
         })
-    out = [_describe(c, genre) for c in picked]
+    out = [_describe(c, genre, candidates) for c in picked]
     return {
         "bpm": round(bpm, 1),
         "key": key,
@@ -1001,8 +1001,43 @@ def find_loop(
     }
 
 
-def _describe(c: dict, genre: str) -> dict:
-    """Public shape of one candidate, with its explanation."""
+# What the result page shows of the score: the factors a genre weighs, as words.
+FACTOR_LABEL = {
+    "seam": "Seamless wrap",
+    "unity": "One idea, no fills",
+    "phrase": "Top of a phrase",
+    "harmony": "Chords to build on",
+    "bass": "Bass line",
+    "guitar": "Guitar riff",
+    "piano": "Keys",
+    "low_vocals": "Room for a vocal",
+    "repetition": "Comes back in the song",
+    "steadiness": "Steady energy",
+    "energy": "Energy",
+    "calm": "Laid-back feel",
+    "tight": "Locked to the grid",
+}
+
+
+def _factors(c: dict, genre: str, pool: list[dict] | None) -> list[dict]:
+    """The pick's score, factor by factor: its value (0-1), the factor's share of
+    the genre's weighting, and how many of the other windows it beats on it."""
+    weights = dict(WEIGHTS[genre], phrase=1.5)
+    total = sum(weights.values())
+    others = [o for o in (pool or []) if o is not c]
+    out = []
+    for k, w in sorted(weights.items(), key=lambda kv: kv[1], reverse=True):
+        v = float(c["features"].get(k, 0.0))
+        row = {"key": k, "label": FACTOR_LABEL.get(k, k), "value": round(v, 3), "weight": round(w / total, 3)}
+        if others:
+            row["beats"] = round(sum(o["features"].get(k, 0.0) <= v for o in others) / len(others), 3)
+        out.append(row)
+    return out
+
+
+def _describe(c: dict, genre: str, pool: list[dict] | None = None) -> dict:
+    """Public shape of one candidate, with its explanation. `pool`: every window
+    considered, to rank this one against."""
     f, share = c["features"], c["share"]
     ranked = sorted(c["contrib"].items(), key=lambda kv: kv[1], reverse=True)
     # Lead with the music the producer is getting (chords, bass, ...), then the strongest other trait.
@@ -1049,4 +1084,7 @@ def _describe(c: dict, genre: str) -> dict:
         # Suggested level per stem (0 = muted, 1 = full) and why.
         "mix": mix,
         "mix_notes": mix_notes,
+        # The score, factor by factor, and how many windows were weighed.
+        "factors": _factors(c, genre, pool),
+        "considered": len(pool) if pool else 0,
     }

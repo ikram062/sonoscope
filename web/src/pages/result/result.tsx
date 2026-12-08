@@ -11,15 +11,21 @@ import {
   LoaderCircle,
   ChevronDown,
   CircleAlert,
+  Disc3,
   Download,
+  ExternalLink,
+  Library,
+  Lock,
   Metronome,
   Minus,
   Plus,
   Repeat,
   RotateCcw,
   Save,
+  Search,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   Volume2,
   VolumeX,
 } from "lucide-react";
@@ -51,12 +57,26 @@ import {
 import { bouncy, easeOutExpo, fadeUp, press, spring, stagger } from "../../lib/motion";
 import { usePreferences } from "../../lib/preferences";
 import type { AnalysisState } from "../processing/processing";
-import { GENRE_ENUM, GENRE_LABEL, aiName, downbeatsOf, getAnalysis, rescoreAnalysis, scaleGrid, type AnalyzeJob, type Feel } from "../../lib/analyze-api";
+import {
+  GENRE_ENUM,
+  GENRE_LABEL,
+  aiName,
+  downbeatsOf,
+  getAnalysis,
+  rescoreAnalysis,
+  scaleGrid,
+  type AnalyzeJob,
+  type Factor,
+  type Feel,
+  type LoopResult,
+} from "../../lib/analyze-api";
 import { STEM_KEYS, type StemKey } from "../../lib/stems-api";
 import { useStemPlayer } from "../../lib/use-stem-player";
-import { saveLoop } from "../../lib/library-api";
+import { deleteLoop, getLoop, saveLoop, type LoopDetails, type SavedLoop } from "../../lib/library-api";
+import { getSongInfo, type SongInfo } from "../../lib/song-api";
 import { SEAM_JUMP, SEAM_SMOOTH } from "../../lib/seam";
 import { ApiError } from "../../lib/api";
+import { refreshBilling, useBilling } from "../../lib/billing-api";
 
 /** "Vocals" (UI label) → "vocals" (API/player key). */
 const stemKey = (label: string) => label.toLowerCase() as StemKey;
@@ -150,13 +170,26 @@ function SeamBadge({ ratio }: { ratio: number | null }) {
  * A/B: the sample (the stems at your mix) against the song as it was, on the
  * same loop. Switches instantly, mid-bar, so the difference is all you hear.
  */
-function ABSwitch({ value, onChange }: { value: "sample" | "original"; onChange: (v: "sample" | "original") => void }) {
+function ABSwitch({
+  value,
+  onChange,
+  disabled,
+}: {
+  value: "sample" | "original";
+  onChange: (v: "sample" | "original") => void;
+  disabled?: boolean;
+}) {
   const opts = [
     { v: "sample" as const, label: "Sample", hint: "Your sample: the stems at your mix (A)" },
     { v: "original" as const, label: "Original", hint: "The song as it was, same loop (A)" },
   ];
   return (
-    <div role="radiogroup" aria-label="Compare with the original" className="flex rounded-full border border-white/[.1] bg-white/[.03] p-1">
+    <div
+      role="radiogroup"
+      aria-label="Compare with the original"
+      aria-disabled={disabled}
+      className={`flex rounded-full border border-white/[.1] bg-white/[.03] p-1 transition-opacity ${disabled ? "pointer-events-none opacity-40" : ""}`}
+    >
       {opts.map(({ v, label, hint }) => {
         const on = value === v;
         return (
@@ -165,6 +198,7 @@ function ABSwitch({ value, onChange }: { value: "sample" | "original"; onChange:
               type="button"
               role="radio"
               aria-checked={on}
+              disabled={disabled}
               whileTap={{ scale: 0.92 }}
               onClick={() => onChange(v)}
               className={`relative rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors ${on ? "text-on-accent" : "text-paper/55 hover:text-paper"}`}
@@ -255,6 +289,485 @@ function Roll({ value, accent }: { value: string; accent?: boolean }) {
   );
 }
 
+/**
+ * The metronome toggle, with its volume in a small popover underneath: it
+ * floats over the page, so turning the metronome on never moves the layout.
+ * The popover shows for a moment after turning it on, and on hover or focus.
+ */
+function MetronomeControl({
+  on,
+  disabled,
+  volume,
+  onToggle,
+  onVolume,
+}: {
+  on: boolean;
+  disabled: boolean;
+  volume: number;
+  onToggle: () => void;
+  onVolume: (v: number) => void;
+}) {
+  const [hover, setHover] = useState(false);
+  const [focus, setFocus] = useState(false);
+  const [peek, setPeek] = useState(false);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const toggle = () => {
+    onToggle();
+    window.clearTimeout(timer.current);
+    setPeek(!on);
+    if (!on) timer.current = window.setTimeout(() => setPeek(false), 2200);
+  };
+  const open = on && (hover || focus || peek);
+  return (
+    <div
+      className="relative"
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      onFocus={() => setFocus(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocus(false);
+      }}
+    >
+      <Tooltip title={on ? "Metronome on (M)" : "Metronome off (M)"} placement="top">
+        <motion.button
+          type="button"
+          whileTap={{ scale: 0.9 }}
+          onClick={toggle}
+          disabled={disabled}
+          aria-label="Metronome"
+          aria-pressed={on}
+          className={`grid size-10 place-items-center rounded-full border transition-colors disabled:opacity-40 ${on ? "border-white/25 bg-white/[.1] text-paper" : "border-white/[.1] text-paper/55 hover:border-white/20 hover:text-paper"}`}
+        >
+          <Metronome size={17} />
+        </motion.button>
+      </Tooltip>
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            initial={{ opacity: 0, y: -6, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -4, scale: 0.98 }}
+            transition={{ duration: 0.16, ease: easeOutExpo }}
+            className="absolute left-1/2 top-full z-30 -translate-x-1/2 pt-2"
+          >
+            <div className="w-44 rounded-xl border border-white/[.1] bg-ink-2/95 px-3.5 pb-1 pt-2.5 shadow-[0_12px_40px_-12px_rgba(0,0,0,.8)] backdrop-blur-md">
+              <p className="flex items-center justify-between font-mono text-[10px] uppercase tracking-[.16em] text-paper/45">
+                Click volume <span className="tabular-nums text-paper/70">{volume}</span>
+              </p>
+              <Slider size="small" aria-label="Metronome volume" value={volume} onChange={(_, v) => onVolume(v as number)} />
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+/** Each factor as a strength, to finish "this one stood out for …". */
+const STRENGTH: Record<string, string> = {
+  seam: "a seamless wrap",
+  unity: "staying one idea, with no fills",
+  phrase: "starting right at the top of a phrase",
+  harmony: "chords to build on",
+  bass: "its bass line",
+  guitar: "its guitar riff",
+  piano: "its keys",
+  low_vocals: "leaving room for a vocal",
+  repetition: "how often it comes back",
+  steadiness: "its steady energy",
+  energy: "its energy",
+  calm: "its laid-back feel",
+  tight: "its tight, on-grid groove",
+};
+
+/** "top 4%" for a factor that beats 96% of the song's other windows. */
+function rankWords(beats: number | undefined) {
+  if (beats === undefined || beats < 0.6) return null;
+  if (beats >= 0.995) return "best in the song";
+  return `top ${Math.max(1, Math.round((1 - beats) * 100))}%`;
+}
+
+/**
+ * Why the loop was picked, measured: each factor the genre weighs, how this
+ * loop scores on it, and how it ranks against every other window of the song.
+ */
+function WhyFactors({ factors, considered, genre }: { factors: Factor[]; considered: number; genre: string }) {
+  const strengths = [...factors]
+    .filter((f) => (f.beats ?? 0) >= 0.6 && f.value >= 0.5)
+    .sort((a, b) => b.weight * b.value - a.weight * a.value)
+    .slice(0, 3);
+  const words = strengths.map((f) => {
+    const r = rankWords(f.beats);
+    return `${STRENGTH[f.key] ?? f.label.toLowerCase()}${r ? ` (${r})` : ""}`;
+  });
+  const list = words.length > 1 ? `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}` : words[0];
+  const top = Math.max(...factors.map((f) => f.weight));
+  return (
+    <div className="relative mt-6 border-t border-white/[.07] pt-5">
+      <div className="flex items-baseline justify-between gap-3">
+        <p className="label-mono">What Sonoscope AI weighed</p>
+        {considered > 1 && <span className="text-[11px] text-paper/40">{considered} windows compared</span>}
+      </div>
+      {list && considered > 1 && (
+        <p className="mt-3 text-sm leading-6 text-paper/65">
+          Of the {considered} four- and eight-bar windows in this song, this one stood out for {list}.
+        </p>
+      )}
+      <ul className="mt-4 space-y-3">
+        {factors.slice(0, 6).map((f, i) => {
+          const r = rankWords(f.beats);
+          const pips = f.weight >= top * 0.8 ? 3 : f.weight >= top * 0.45 ? 2 : 1;
+          return (
+            <li key={f.key}>
+              <div className="flex items-center justify-between gap-3 text-xs">
+                <Tooltip title={`How much ${genre} weighs this`} placement="top-start">
+                  <span className="flex items-center gap-2 text-paper/75">
+                    <span aria-hidden className="flex gap-[3px]">
+                      {[0, 1, 2].map((k) => (
+                        <span key={k} className={`size-1 rounded-full ${k < pips ? "bg-paper/70" : "bg-paper/15"}`} />
+                      ))}
+                    </span>
+                    {f.label}
+                  </span>
+                </Tooltip>
+                {r && <span className={f.beats! >= 0.9 ? "text-mint" : "text-paper/45"}>{r}</span>}
+              </div>
+              <div className="mt-1.5 flex items-center gap-2.5">
+                <div className="h-1 flex-1 overflow-hidden rounded-full bg-white/[.07]">
+                  <motion.div
+                    className="h-full rounded-full bg-spectrum"
+                    initial={{ width: "0%" }}
+                    animate={{ width: `${Math.round(f.value * 100)}%` }}
+                    transition={{ duration: 1, ease: easeOutExpo, delay: 0.35 + i * 0.07 }}
+                  />
+                </div>
+                <span className="w-7 text-right font-mono text-[11px] tabular-nums text-paper/50">{Math.round(f.value * 100)}</span>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+const year = (iso: string | null) => (iso ? new Date(iso).getFullYear() : null);
+
+/** Credits as "A, B and C". */
+const names = (list: string[]) => (list.length > 1 ? `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}` : list[0]);
+
+/** On the free plan: what the paid plans would show about the song, behind a soft blur. */
+function LockedStory({ locked }: { locked: NonNullable<SongInfo["locked"]> }) {
+  const parts = [
+    locked.story && "the story behind it",
+    locked.credits > 0 && `${locked.credits} ${locked.credits === 1 ? "credit" : "credits"}`,
+    locked.samples > 0 && `${locked.samples} sample ${locked.samples === 1 ? "connection" : "connections"}`,
+  ].filter((x): x is string => !!x);
+  return (
+    <div className="relative mt-5 overflow-hidden rounded-xl border border-white/[.07]">
+      <div aria-hidden className="space-y-2 px-4 py-4 blur-[5px]">
+        {[92, 100, 84, 64].map((w, i) => (
+          <div key={i} className="h-2.5 rounded bg-white/[.09]" style={{ width: `${w}%` }} />
+        ))}
+      </div>
+      <div className="absolute inset-0 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 bg-ink/40 px-4 text-center">
+        <p className="flex items-center gap-2 text-sm text-paper/75">
+          <Lock size={13} className="shrink-0 text-orchid" />
+          There's more: {names(parts)}.
+        </p>
+        <Link to="/pricing" className="text-xs font-medium text-orchid hover:underline">
+          Unlock with Music Lover
+        </Link>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * About the song being sampled: who made it, when, its story (Genius or
+ * Wikipedia) and its sample history, found from the file name. "Not this
+ * song?" searches again.
+ */
+function SongCard({
+  song,
+  loading,
+  onSearch,
+  readOnly,
+}: {
+  song: SongInfo | null;
+  loading: boolean;
+  onSearch: (q: string) => void;
+  readOnly?: boolean;
+}) {
+  const [searching, setSearching] = useState(false);
+  const [q, setQ] = useState("");
+  const [more, setMore] = useState(false);
+  const [confirmed, setConfirmed] = useState(false);
+  const unsure = song?.match === "likely" && !confirmed;
+  const search = (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (q.trim()) {
+          onSearch(q.trim());
+          setSearching(false);
+          setConfirmed(true);
+        }
+      }}
+      className="mt-4 flex gap-2"
+    >
+      <label className="relative flex-1">
+        <span className="sr-only">Artist and title</span>
+        <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-paper/35" />
+        <input
+          autoFocus
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          placeholder="Artist - Title"
+          className="h-9 w-full rounded-lg border border-white/[.1] bg-white/[.03] pl-9 pr-3 text-sm text-paper placeholder:text-paper/30 focus:border-white/25 focus:outline-none"
+        />
+      </label>
+      <button type="submit" className="h-9 rounded-lg border border-white/[.12] px-3.5 text-xs text-paper/80 transition-colors hover:border-white/25 hover:text-paper">
+        Look up
+      </button>
+    </form>
+  );
+
+  return (
+    <motion.div variants={fadeUp} className="glass relative mt-4 overflow-hidden rounded-2xl p-6 sm:p-7">
+      {song?.artwork && (
+        <div
+          aria-hidden
+          className="pointer-events-none absolute -right-24 -top-24 size-72 rounded-full opacity-25 blur-3xl"
+          style={{ backgroundImage: `url(${song.artwork})`, backgroundSize: "cover" }}
+        />
+      )}
+      <div className="relative flex items-center justify-between gap-3">
+        <Eyebrow icon={<Disc3 size={13} />}>About the song</Eyebrow>
+        {!readOnly && !loading && !searching && (
+          <button
+            type="button"
+            onClick={() => setSearching(true)}
+            className="text-xs text-paper/40 transition-colors hover:text-paper/80"
+          >
+            {song ? "Not this song?" : "Search"}
+          </button>
+        )}
+      </div>
+
+      <AnimatePresence mode="wait" initial={false}>
+        {loading ? (
+          <motion.div key="loading" {...swap} className="relative mt-5 flex gap-5">
+            <div className="size-20 shrink-0 animate-pulse rounded-xl bg-white/[.05]" />
+            <div className="flex-1 space-y-2.5 pt-1">
+              <div className="h-4 w-1/3 animate-pulse rounded bg-white/[.06]" />
+              <div className="h-3 w-1/4 animate-pulse rounded bg-white/[.04]" />
+              <div className="h-3 w-2/3 animate-pulse rounded bg-white/[.04]" />
+            </div>
+          </motion.div>
+        ) : song && !searching ? (
+          <motion.div key={`${song.artist}-${song.title}`} {...swap} className="relative mt-5">
+            <div className="flex gap-5">
+              {song.artwork ? (
+                <motion.img
+                  src={song.artwork}
+                  alt=""
+                  initial={{ opacity: 0, scale: 0.94, rotate: -2 }}
+                  animate={{ opacity: 1, scale: 1, rotate: 0 }}
+                  transition={spring}
+                  className="size-20 shrink-0 rounded-xl object-cover shadow-[0_12px_30px_-10px_rgba(0,0,0,.8)] sm:size-24"
+                />
+              ) : (
+                <span className="grid size-20 shrink-0 place-items-center rounded-xl bg-white/[.05] text-paper/35 sm:size-24">
+                  <Disc3 size={26} />
+                </span>
+              )}
+              <div className="min-w-0 flex-1">
+                <h2 className="text-2xl font-medium leading-tight tracking-[-.03em]">{song.title}</h2>
+                <p className="mt-1 text-sm text-paper/65">{song.artist}</p>
+                <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-paper/40">
+                  {[song.album, year(song.released), song.genre].filter(Boolean).map((x, i) => (
+                    <span key={i} className="flex items-center gap-2">
+                      {i > 0 && <span className="size-0.5 rounded-full bg-paper/30" />}
+                      {x}
+                    </span>
+                  ))}
+                </p>
+              </div>
+            </div>
+
+            {unsure && (
+              <div className="mt-5 flex flex-wrap items-center gap-3 rounded-xl border border-white/[.08] bg-white/[.02] px-4 py-3 text-xs text-paper/60">
+                Matched on the title only. Is this the song you sampled?
+                <span className="ml-auto flex gap-2">
+                  <button type="button" onClick={() => setConfirmed(true)} className="rounded-md bg-white/[.08] px-2.5 py-1 text-paper/85 hover:bg-white/[.14]">
+                    Yes
+                  </button>
+                  <button type="button" onClick={() => setSearching(true)} className="rounded-md px-2.5 py-1 text-paper/55 hover:text-paper">
+                    No, search
+                  </button>
+                </span>
+              </div>
+            )}
+
+            {!unsure && song.locked && (song.locked.story || song.locked.credits > 0 || song.locked.samples > 0) && (
+              <LockedStory locked={song.locked} />
+            )}
+
+            {!unsure && (song.producers.length > 0 || song.writers.length > 0) && (
+              <dl className="mt-5 grid gap-3 text-sm sm:grid-cols-2">
+                {song.producers.length > 0 && (
+                  <div>
+                    <dt className="label-mono">Produced by</dt>
+                    <dd className="mt-1.5 text-paper/80">{names(song.producers)}</dd>
+                  </div>
+                )}
+                {song.writers.length > 0 && (
+                  <div>
+                    <dt className="label-mono">Written by</dt>
+                    <dd className="mt-1.5 text-paper/80">{names(song.writers)}</dd>
+                  </div>
+                )}
+              </dl>
+            )}
+
+            {!unsure && song.about && (
+              <div className="mt-5">
+                <motion.p
+                  layout
+                  className={`max-w-3xl whitespace-pre-line text-sm leading-6 text-paper/65 ${more ? "" : "line-clamp-4"}`}
+                >
+                  {song.about.text}
+                </motion.p>
+                <div className="mt-2 flex items-center gap-3 text-xs">
+                  {song.about.text.length > 320 && (
+                    <button type="button" onClick={() => setMore((m) => !m)} className="text-paper/55 hover:text-paper">
+                      {more ? "Show less" : "Read more"}
+                    </button>
+                  )}
+                  <a href={song.about.url} target="_blank" rel="noreferrer" className="text-paper/35 hover:text-paper/70">
+                    via {song.about.source}
+                  </a>
+                </div>
+              </div>
+            )}
+
+            {!unsure && (song.samples.length > 0 || song.sampledIn.length > 0) && (
+              <div className="mt-5 grid gap-4 sm:grid-cols-2">
+                {(
+                  [
+                    ["It samples", song.samples],
+                    ["Sampled in", song.sampledIn],
+                  ] as const
+                ).map(([label, list]) =>
+                  list.length ? (
+                    <div key={label}>
+                      <p className="label-mono">{label}</p>
+                      <ul className="mt-2 space-y-1.5">
+                        {list.slice(0, 5).map((x) => (
+                          <li key={x.url}>
+                            <a href={x.url} target="_blank" rel="noreferrer" className="group flex items-baseline gap-2 text-sm">
+                              <span className="truncate text-paper/80 group-hover:text-paper">{x.title}</span>
+                              <span className="truncate text-xs text-paper/40">{x.artist}</span>
+                            </a>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null,
+                )}
+              </div>
+            )}
+
+            {!unsure && (song.geniusUrl || song.appleUrl) && (
+              <div className="mt-5 flex flex-wrap gap-2">
+                {song.geniusUrl && (
+                  <a href={song.geniusUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-lg border border-white/[.1] px-3 py-1.5 text-xs text-paper/70 transition-colors hover:border-white/25 hover:text-paper">
+                    Genius <ExternalLink size={12} />
+                  </a>
+                )}
+                {song.appleUrl && (
+                  <a href={song.appleUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-lg border border-white/[.1] px-3 py-1.5 text-xs text-paper/70 transition-colors hover:border-white/25 hover:text-paper">
+                    Apple Music <ExternalLink size={12} />
+                  </a>
+                )}
+              </div>
+            )}
+          </motion.div>
+        ) : (
+          <motion.div key="none" {...swap} className="relative mt-4">
+            {!searching && (
+              <p className="text-sm leading-6 text-paper/55">
+                We couldn't tell which song this is from its file name.
+                {!readOnly && " Search for it to see its story, credits and sample history."}
+              </p>
+            )}
+            {!readOnly && (searching || !song) && search}
+            {searching && song && (
+              <button type="button" onClick={() => setSearching(false)} className="mt-2 text-xs text-paper/40 hover:text-paper/70">
+                Cancel
+              </button>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </motion.div>
+  );
+}
+
+/** A saved loop as the page reads an analysis: the loop is the pick. */
+function loopAsJob(l: SavedLoop): AnalyzeJob {
+  const d: LoopDetails = l.details ?? {};
+  const result: LoopResult = {
+    bpm: l.bpm,
+    key: l.key,
+    genre: l.genre,
+    duration: l.duration,
+    best: {
+      start: l.start,
+      end: l.end,
+      bars: l.bars,
+      score: d.score ?? 0,
+      repeats: 0,
+      reason: l.reason,
+      reasons: d.reasons ?? [],
+      loop_stems: l.loopStems,
+      beats: d.clicks ?? [],
+      mix: d.mix,
+      mix_notes: d.mixNotes,
+      factors: d.factors,
+      considered: d.considered,
+    },
+    candidates: [],
+    decided_by: d.decidedBy,
+    grid: d.grid,
+  };
+  return {
+    id: l.id,
+    status: "done",
+    stage: "done",
+    stageLabel: "",
+    fileName: l.title,
+    genre: l.genre,
+    clipSeconds: null,
+    elapsedSeconds: 0,
+    runtimeSeconds: null,
+    result,
+    files: null,
+    rescoring: false,
+    error: null,
+  };
+}
+
+/** "3 days ago" */
+function ago(iso: string) {
+  const s = (Date.now() - new Date(iso).getTime()) / 1000;
+  const units: [number, string][] = [[86400 * 365, "year"], [86400 * 30, "month"], [86400 * 7, "week"], [86400, "day"], [3600, "hour"], [60, "minute"]];
+  for (const [n, u] of units) if (s >= n) return `${Math.floor(s / n)} ${u}${Math.floor(s / n) > 1 ? "s" : ""} ago`;
+  return "just now";
+}
+
 /** A stem's live level under its fader: a thin bar that moves with the audio. */
 function NudgeButton({ label, onClick, children }: { label: string; onClick: () => void; children: ReactNode }) {
   return (
@@ -278,18 +791,40 @@ export default function ResultPage() {
   const edit = pathname.endsWith("/edit");
   const basePath = pathname.replace(/\/edit$/, "");
   const id = pathname.split("/")[2] ?? "sonoscope-demo";
-  const saved = fakeLibrary.find((x) => x.id === id);
+  // A loop from the library (/library/:id): the page it was made on, rebuilt from what was saved.
+  const libraryId = pathname.startsWith("/library/") ? id : null;
+  const saved = libraryId ? undefined : fakeLibrary.find((x) => x.id === id);
   const libIndex = saved ? fakeLibrary.indexOf(saved) : 0;
   // Demo loops (library + "sonoscope-demo") are simulated; anything else is a real analysis job.
   const live = !saved && id !== "sonoscope-demo";
 
   const [job, setJob] = useState<AnalyzeJob | null>(null);
+  const [stored, setStored] = useState<SavedLoop | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [rescoring, setRescoring] = useState(false);
   const [showSteps, setShowSteps] = useState(false);
+  // The plan: re-picking for another genre is paid; so is keeping a saved loop's stems.
+  const plan = useBilling().billing;
+  const canRescore = plan?.features.rescore ?? true;
+  const keepsStems = plan?.features.savedStems ?? false;
+  const [rescoreLocked, setRescoreLocked] = useState(false);
   useEffect(() => {
     if (!live) return;
     let alive = true;
+    if (libraryId) {
+      getLoop(libraryId)
+        .then((l) => {
+          if (!alive) return;
+          setStored(l);
+          setJob(loopAsJob(l));
+        })
+        .catch((e: Error) =>
+          alive && setLoadError(e instanceof ApiError && e.status === 404 ? "This loop isn't in your library anymore." : e.message),
+        );
+      return () => {
+        alive = false;
+      };
+    }
     getAnalysis(id)
       .then((j) => {
         if (!alive) return;
@@ -300,26 +835,39 @@ export default function ResultPage() {
     return () => {
       alive = false;
     };
-  }, [live, id]);
+  }, [live, id, libraryId]);
   const result = job?.result ?? null;
   /** "Gemini" or "Claude" when an AI picked this loop. */
   const ai = aiName(result?.decided_by);
 
   // Real playback: the six stems, looped on the selected region (see useStemPlayer).
   const jobFiles = job?.files ?? null;
-  const sources = useMemo(
+  const sources = useMemo(() => {
+    // A saved loop: its stems (or, saved without them, the sample) and the original over the loop.
+    if (stored) {
+      const list = stored.stems
+        ? STEM_KEYS.map((k) => ({ key: k as string, data: stored.stems![k] }))
+        : [{ key: "sample", data: stored.sample }];
+      const original = stored.details?.original;
+      return original ? [...list, { key: "original", data: original }] : list;
+    }
     // Plus the song itself (decoded and trimmed exactly like the stems, so
     // sample-aligned with them) for A/B against the sample.
-    () =>
-      jobFiles
-        ? [...STEM_KEYS.map((k) => ({ key: k, data: jobFiles.stems[k] })), { key: "original", data: jobFiles.mix }]
-        : null,
-    [jobFiles],
+    return jobFiles
+      ? [...STEM_KEYS.map((k) => ({ key: k as string, data: jobFiles.stems[k] })), { key: "original", data: jobFiles.mix }]
+      : null;
+  }, [stored, jobFiles]);
+  // A saved loop's files are just the loop: they sit at its start in the song, already seamless.
+  const playerWindow = useMemo(
+    () => (stored ? { start: stored.start, duration: stored.duration, preLooped: true } : undefined),
+    [stored],
   );
-  const player = useStemPlayer(live ? sources : null);
+  const player = useStemPlayer(live ? sources : null, playerWindow);
 
   // Whole-song overview for the waveform: the loudest stem in each slice.
   const overview = useMemo(() => {
+    // A saved loop's audio is only the loop: the song's overview was saved with it.
+    if (stored) return stored.peaks.length ? stored.peaks : null;
     const list = player.tracks.filter((t) => t.key !== "original");
     if (!player.ready || !list.length) return null;
     const n = list[0].peaks.length;
@@ -327,7 +875,7 @@ export default function ResultPage() {
     // Peaks are scaled to the loudest track, the original: scale back to the stems' own.
     const top = Math.max(1, ...peaks);
     return peaks.map((p) => (p / top) * 100);
-  }, [player.ready, player.tracks]);
+  }, [stored, player.ready, player.tracks]);
 
   const track = useMemo(() => {
     if (live && result) {
@@ -405,6 +953,7 @@ export default function ResultPage() {
   // Beat within the loop (0 = bar 1 beat 1), -1 when stopped: the transport readout and beat dots.
   const [beatIndex, setBeatIndex] = useState(-1);
   const beatInBar = beatIndex < 0 ? -1 : beatIndex % 4;
+  const readout = isPlaying && beatIndex >= 0;
   // Peaks on every beat (fully on downbeats) and decays: the loop region breathes with it.
   const pulse = useMotionValue(0);
   // Each stem's live level, post-fader (0-1), for the mixer's meters.
@@ -414,7 +963,9 @@ export default function ResultPage() {
   // Half or double the detected tempo, when the analysis heard the pulse an octave off.
   const [feel, setFeel] = useState<Feel>(1);
   // A/B against the original song (see the gains below).
-  const hasOriginal = live && player.ready && player.tracks.some((t) => t.key === "original");
+  // There's an original to compare with (its switch holds its place while the audio loads).
+  const comparable = live && !!sources?.some((x) => x.key === "original") && !player.failed.includes("original");
+  const hasOriginal = comparable && player.ready && player.tracks.some((t) => t.key === "original");
   const [ab, setAb] = useState<"sample" | "original">("sample");
   const bpm = track.bpm * feel;
   const [metronome, setMetronomeOn] = useState(false);
@@ -565,7 +1116,10 @@ export default function ResultPage() {
   // A/B: the untouched song on the same looped region, swapped in without a gap.
   const original = hasOriginal && ab === "original";
   const gainsKey = JSON.stringify(
-    original ? { ...Object.fromEntries(stems.map((s) => [stemKey(s), 0])), original: 1 } : { ...gains, original: 0 },
+    // ("sample": a saved loop kept without its stems plays as one track.)
+    original
+      ? { ...Object.fromEntries(stems.map((s) => [stemKey(s), 0])), sample: 0, original: 1 }
+      : { ...gains, sample: 1, original: 0 },
   );
   useEffect(() => {
     if (live && playerReady) setGains(JSON.parse(gainsKey));
@@ -582,7 +1136,8 @@ export default function ResultPage() {
     return ok ? lines : null;
   }, [barLines, start, end]);
   useEffect(() => {
-    if (!live || !playerReady || !result || !seamLines) return;
+    // A saved loop has no audio around it to compare with: its seam was measured when it was saved.
+    if (!live || libraryId || !playerReady || !result || !seamLines) return;
     const lines = seamLines;
     const t = setTimeout(() => {
       const ratio = measureSeam(
@@ -593,8 +1148,10 @@ export default function ResultPage() {
       if (ratio !== null) setSeam({ key: seamKey, ratio });
     }, 120);
     return () => clearTimeout(t);
-  }, [live, playerReady, result, seamLines, bpm, gainsKey, seamKey, measureSeam]);
-  const seamNow = seam?.key === seamKey ? seam.ratio : null;
+  }, [live, libraryId, playerReady, result, seamLines, bpm, gainsKey, seamKey, measureSeam]);
+  const storedSeam = stored?.details?.seam ?? null;
+  const seamNow = libraryId ? storedSeam : seam?.key === seamKey ? seam.ratio : null;
+  const showSeam = live && playerReady && !!seamLines && (!libraryId || storedSeam !== null);
 
   // Metronome: clicks on the detected tempo, locked to the loop's downbeat.
   const applyMetronome = player.setMetronome;
@@ -612,9 +1169,38 @@ export default function ResultPage() {
   }, [live, playerReady, result, feel, metronome, metronomeVolume, ownClicks, applyMetronome, loopClicks]);
   const toggleMetronome = () => setMetronomeOn((on) => !on);
 
+  // About the song: looked up from the file name (a saved loop keeps what was found).
+  const [songQuery, setSongQuery] = useState<string | null>(null);
+  const [songFound, setSongFound] = useState<{ q: string; song: SongInfo | null } | null>(null);
+  const storedSong = stored?.details?.song;
+  const autoQuery = !live
+    ? null
+    : libraryId
+      ? stored && storedSong === undefined
+        ? stored.title
+        : // Saved on Free, opened on a plan with the story: look it up again in full.
+          storedSong?.locked && plan?.features.songStory
+          ? `${storedSong.artist} - ${storedSong.title}`
+          : null
+      : (job?.fileName ?? null);
+  const songQ = songQuery ?? autoQuery;
+  useEffect(() => {
+    if (!songQ) return;
+    let alive = true;
+    getSongInfo(songQ)
+      .then((song) => alive && setSongFound({ q: songQ, song }))
+      .catch(() => alive && setSongFound({ q: songQ, song: null }));
+    return () => {
+      alive = false;
+    };
+  }, [songQ]);
+  const song = songQ ? (songFound?.q === songQ ? songFound.song : null) : (stored?.details?.song ?? null);
+  const songLoading = live && (songQ ? songFound?.q !== songQ : !!libraryId && !stored);
+
   const rescore = (g: string) => {
     if (!live) return setGenre(g);
     if (rescoring || g === genre) return;
+    if (!canRescore) return setRescoreLocked(true);
     setRescoring(true);
     rescoreAnalysis(id, g)
       .then((j) => {
@@ -683,8 +1269,29 @@ export default function ResultPage() {
     const region = { start: (start / 100) * result.duration, end: (end / 100) * result.duration };
     const sample = player.exportWav(region, gains, barsCount * 4);
     if (!sample) return;
-    // Each stem of the loop at full level, so the loop can be remixed later.
-    const stemFiles = Object.fromEntries(STEM_KEYS.map((k) => [k, player.exportWav(region, { [k]: 1 }, barsCount * 4) ?? undefined]));
+    // Each stem of the loop at full level, so the loop can be remixed later (Producer keeps them).
+    const stemFiles = keepsStems
+      ? Object.fromEntries(STEM_KEYS.map((k) => [k, player.exportWav(region, { [k]: 1 }, barsCount * 4) ?? undefined]))
+      : {};
+    // The song over the same loop, for A/B on the loop's own page.
+    const originalWav = hasOriginal ? player.exportWav(region, { original: 1 }, barsCount * 4) : null;
+    // The loop's bar lines and beats, so its page can draw and click them.
+    const downs = new Set(downbeatsOf(grid));
+    const inside = (grid?.beats ?? []).filter((t) => t >= region.start - 0.05 && t <= region.end + 0.05);
+    const details: Omit<LoopDetails, "original"> = {
+      reasons: modified ? [] : result.best.reasons,
+      decidedBy: modified ? undefined : result.decided_by,
+      score: modified ? undefined : result.best.score,
+      mix: gains,
+      mixNotes: result.best.mix_notes,
+      clicks: clicksRef.current ?? undefined,
+      grid: inside.length ? { beats: inside, first_downbeat: Math.max(0, inside.findIndex((t) => downs.has(t))) } : undefined,
+      seam: seamNow,
+      factors: modified ? undefined : result.best.factors,
+      considered: modified ? undefined : result.best.considered,
+      editedByHand: modified,
+      song,
+    };
     setSaving("saving");
     try {
       await saveLoop(
@@ -703,8 +1310,10 @@ export default function ResultPage() {
         },
         sample,
         stemFiles,
+        { details, original: originalWav },
       );
       setSavedKey(sampleKey);
+      void refreshBilling();
       setSaving("idle");
       setToast("Saved to your library");
     } catch (err) {
@@ -714,7 +1323,32 @@ export default function ResultPage() {
     }
   };
 
+  // A saved loop's page: download the mix as it stands, or remove the loop.
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const removeLoop = () => {
+    if (!libraryId || deleting) return;
+    if (!confirmDelete) {
+      setConfirmDelete(true);
+      setTimeout(() => setConfirmDelete(false), 3000);
+      return;
+    }
+    setDeleting(true);
+    player.pause();
+    deleteLoop(libraryId)
+      .then(() => {
+        void refreshBilling();
+        navigate("/library");
+      })
+      .catch((e: Error) => {
+        setDeleting(false);
+        setConfirmDelete(false);
+        setToast(e.message);
+      });
+  };
+
   const save = () => {
+    if (libraryId) return download();
     if (edit) return leaveEdit(true);
     if (live) return void saveToLibrary();
     setPlaying(false);
@@ -731,12 +1365,15 @@ export default function ResultPage() {
               <span className="mx-auto grid size-11 place-items-center rounded-full border border-danger/30 bg-danger/10 text-danger">
                 <CircleAlert size={20} />
               </span>
-              <h1 className="mt-5 text-2xl font-medium tracking-[-.03em]">This result isn't available</h1>
+              <h1 className="mt-5 text-2xl font-medium tracking-[-.03em]">
+                {libraryId ? "This loop isn't available" : "This result isn't available"}
+              </h1>
               <p className="mt-3 text-sm leading-6 text-paper/55">
-                {loadError} Results are kept for an hour and cleared when the server restarts.
+                {loadError}
+                {!libraryId && " Results are kept for an hour and cleared when the server restarts."}
               </p>
-              <Link to="/upload" className={`${btn.primary} mt-7`}>
-                <ArrowLeft size={16} /> Analyze a track
+              <Link to={libraryId ? "/library" : "/upload"} className={`${btn.primary} mt-7`}>
+                <ArrowLeft size={16} /> {libraryId ? "Back to your library" : "Analyze a track"}
               </Link>
             </>
           ) : (
@@ -755,7 +1392,7 @@ export default function ResultPage() {
       <section className="container-page pb-36 pt-6 sm:pt-8">
         <motion.div variants={fadeUp}>
           <Link
-            to={edit ? basePath : saved ? "/library" : "/upload"}
+            to={edit ? basePath : saved || libraryId ? "/library" : "/upload"}
             state={state}
             onClick={(e) => {
               if (edit) {
@@ -768,7 +1405,7 @@ export default function ResultPage() {
             <ArrowLeft size={15} />
             <AnimatePresence mode="wait" initial={false}>
               <motion.span key={String(edit)} {...swap}>
-                {edit ? "Back to result" : saved ? "Library" : "New analysis"}
+                {edit ? "Back to result" : saved || libraryId ? "Library" : "New analysis"}
               </motion.span>
             </AnimatePresence>
           </Link>
@@ -783,12 +1420,18 @@ export default function ResultPage() {
                     icon={
                       edit ? (
                         <SlidersHorizontal size={13} />
+                      ) : libraryId ? (
+                        <Library size={13} />
                       ) : (
                         <Check size={13} className="text-mint" />
                       )
                     }
                   >
-                    {edit ? "Loop editor" : "Analysis complete"}
+                    {edit
+                      ? "Loop editor"
+                      : libraryId
+                        ? `In your library${stored ? ` · saved ${ago(stored.createdAt)}` : ""}`
+                        : "Analysis complete"}
                   </Eyebrow>
                 </motion.div>
               </AnimatePresence>
@@ -802,6 +1445,10 @@ export default function ResultPage() {
                   {edit ? (
                     <>
                       Dial in the <Serif>pocket.</Serif>
+                    </>
+                  ) : libraryId ? (
+                    <>
+                      Back to your <Serif>moment.</Serif>
                     </>
                   ) : (
                     <>
@@ -818,12 +1465,12 @@ export default function ResultPage() {
                 <span className="size-1.5 rounded-full" style={{ background: genreColor[genre] }} />
                 {genre}
               </span>
-              {live && playerReady && seamLines && <SeamBadge ratio={seamNow} />}
+              {showSeam && <SeamBadge ratio={seamNow} />}
             </motion.div>
           </div>
 
           <motion.div variants={fadeUp} className="flex items-center gap-4">
-            {hasOriginal && <ABSwitch value={ab} onChange={setAb} />}
+            {comparable && <ABSwitch value={ab} onChange={setAb} disabled={!hasOriginal} />}
             {(
               <div className="flex items-center gap-3">
                 <span aria-hidden className="hidden items-center gap-1.5 sm:flex">
@@ -840,61 +1487,43 @@ export default function ResultPage() {
                   ))}
                 </span>
                 {live && (
-                <Tooltip title={metronome ? "Metronome on (M)" : "Metronome off (M)"}>
-                  <button
-                    type="button"
-                    onClick={toggleMetronome}
+                  <MetronomeControl
+                    on={metronome}
                     disabled={!player.ready}
-                    aria-label="Metronome"
-                    aria-pressed={metronome}
-                    className={`grid size-10 place-items-center rounded-full border transition-colors disabled:opacity-40 ${metronome ? "border-white/25 bg-white/[.1] text-paper" : "border-white/[.1] text-paper/55 hover:border-white/20 hover:text-paper"}`}
-                  >
-                    <Metronome size={17} />
-                  </button>
-                </Tooltip>
+                    volume={metronomeVolume}
+                    onToggle={toggleMetronome}
+                    onVolume={setMetronomeVolume}
+                  />
                 )}
-                <AnimatePresence initial={false}>
-                  {metronome && (
-                    <motion.div
-                      initial={{ opacity: 0, width: 0 }}
-                      animate={{ opacity: 1, width: 88 }}
-                      exit={{ opacity: 0, width: 0 }}
-                      className="overflow-hidden px-1"
-                    >
-                      <Slider
-                        aria-label="Metronome volume"
-                        value={metronomeVolume}
-                        onChange={(_, v) => setMetronomeVolume(v as number)}
-                      />
-                    </motion.div>
-                  )}
-                </AnimatePresence>
               </div>
             )}
-            {isPlaying && beatIndex >= 0 ? (
-              <Transport beat={beatIndex} bars={barsCount} />
-            ) : (
-            <span className="text-right">
-              <span className="block text-sm font-medium">
-                {live && !player.ready ? `Loading audio ${player.loaded}/${player.total}` : "Play loop"}
+            {/* The readout and the hint share one slot, as wide as the wider of them,
+                so nothing beside it moves when playback starts or stops. */}
+            <span className="grid justify-items-end">
+              <span aria-hidden={!readout} className={`[grid-area:1/1] self-center ${readout ? "" : "invisible"}`}>
+                <Transport beat={Math.max(0, beatIndex)} bars={barsCount} />
               </span>
-              <span className="mt-0.5 hidden text-xs text-paper/40 sm:block">
-                Press <kbd className="rounded border border-white/[.12] px-1 font-mono text-[10px]">Space</kbd> to toggle
-                {live && (
-                  <>
-                    {" · "}
-                    <kbd className="rounded border border-white/[.12] px-1 font-mono text-[10px]">M</kbd> metronome
-                    {hasOriginal && (
-                      <>
-                        {" · "}
-                        <kbd className="rounded border border-white/[.12] px-1 font-mono text-[10px]">A</kbd> compare
-                      </>
-                    )}
-                  </>
-                )}
+              <span className={`[grid-area:1/1] self-center text-right ${readout ? "invisible" : ""}`}>
+                <span className="block text-sm font-medium">
+                  {live && !player.ready ? `Loading audio ${player.loaded}/${player.total}` : "Play loop"}
+                </span>
+                <span className="mt-0.5 hidden text-xs text-paper/40 sm:block">
+                  Press <kbd className="rounded border border-white/[.12] px-1 font-mono text-[10px]">Space</kbd> to toggle
+                  {live && (
+                    <>
+                      {" · "}
+                      <kbd className="rounded border border-white/[.12] px-1 font-mono text-[10px]">M</kbd> metronome
+                      {comparable && (
+                        <>
+                          {" · "}
+                          <kbd className="rounded border border-white/[.12] px-1 font-mono text-[10px]">A</kbd> compare
+                        </>
+                      )}
+                    </>
+                  )}
+                </span>
               </span>
             </span>
-            )}
             <PlayButton
               playing={isPlaying}
               onClick={togglePlay}
@@ -1004,7 +1633,7 @@ export default function ResultPage() {
                 <Num value={bpm} format={{ maximumFractionDigits: 1 }} />{" "}
                 <span className="text-sm font-normal text-paper/40">BPM</span>
               </span>
-              <FeelSwitch feel={feel} onChange={setFeel} />
+              {!libraryId && <FeelSwitch feel={feel} onChange={setFeel} />}
             </span>
           </Stat>
           <Stat label="Key">
@@ -1023,24 +1652,24 @@ export default function ResultPage() {
             <div className="relative flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
                 <Eyebrow icon={<Sparkles size={13} />}>Why this loop</Eyebrow>
-                {result?.decided_by && (
+                {result?.decided_by && !modified && !stored?.details?.editedByHand && (
                   <Tooltip
                     arrow
                     title={
                       result.decided_by.kind === "ai"
-                        ? `Picked and explained by ${ai} (${result.decided_by.model}), from the measured stems, beats and sections`
-                        : `Rule-based pick: ${result.decided_by.why}`
+                        ? `Sonoscope AI measured every stem, beat and section, then ${ai} (${result.decided_by.model}) weighed the strongest windows and explained its pick.`
+                        : `Sonoscope AI's scoring picked this loop on its own (${result.decided_by.why}).`
                     }
                   >
                     <span className="inline-flex items-center gap-1.5 rounded-md border border-white/[.1] px-2 py-0.5 text-[11px] text-paper/60">
                       <Bot size={12} />
-                      {result.decided_by.kind === "ai" ? `Chosen by ${ai}` : "Rule-based"}
+                      Sonoscope AI
                     </span>
                   </Tooltip>
                 )}
               </div>
               <AnimatePresence>
-                {modified && (
+                {(modified || stored?.details?.editedByHand) && (
                   <motion.span
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 1 }}
@@ -1093,7 +1722,10 @@ export default function ResultPage() {
                 </li>
               ))}
             </ul>
-            {result?.decided_by?.kind === "ai" && result.decided_by.steps.length > 0 && (
+            {!modified && result?.best.factors?.length ? (
+              <WhyFactors factors={result.best.factors} considered={result.best.considered ?? 0} genre={genre} />
+            ) : null}
+            {result?.decided_by?.kind === "ai" && result.decided_by.steps.length > 0 && !modified && (
               <div className="relative mt-6">
                 <button
                   type="button"
@@ -1101,7 +1733,7 @@ export default function ResultPage() {
                   aria-expanded={showSteps}
                   className="inline-flex items-center gap-1.5 text-xs text-paper/45 transition-colors hover:text-paper/80"
                 >
-                  How {ai} decided
+                  How Sonoscope AI decided
                   <motion.span animate={{ rotate: showSteps ? 180 : 0 }} transition={{ duration: 0.2 }} className="grid">
                     <ChevronDown size={13} />
                   </motion.span>
@@ -1126,9 +1758,11 @@ export default function ResultPage() {
                 </AnimatePresence>
               </div>
             )}
+            {!libraryId && (
             <div className="relative mt-6 border-t border-white/[.07] pt-5">
-              <p className="label-mono">
+              <p className="label-mono flex items-center gap-2">
                 {rescoring ? (ai === "AI" ? "Re-picking…" : `${ai} is re-picking…`) : "Re-score for a different genre"}
+                {!canRescore && <Lock size={11} className="text-paper/40" />}
               </p>
               <div className="mt-3.5 flex flex-wrap gap-1.5">
                 {genres.map((g) => {
@@ -1140,7 +1774,7 @@ export default function ResultPage() {
                       onClick={() => rescore(g)}
                       disabled={rescoring}
                       aria-pressed={on}
-                      className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs transition-colors ${on ? "border-white/25 bg-white/[.08] text-paper" : "border-white/[.08] text-paper/55 hover:border-white/[.16] hover:text-paper"} disabled:cursor-wait disabled:opacity-60`}
+                      className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs transition-colors ${on ? "border-white/25 bg-white/[.08] text-paper" : canRescore ? "border-white/[.08] text-paper/55 hover:border-white/[.16] hover:text-paper" : "border-white/[.06] text-paper/35 hover:text-paper/55"} disabled:cursor-wait disabled:opacity-60`}
                     >
                       <span className="size-1.5 rounded-full" style={{ background: genreColor[g] }} />
                       {g}
@@ -1148,7 +1782,25 @@ export default function ResultPage() {
                   );
                 })}
               </div>
+              <AnimatePresence initial={false}>
+                {!canRescore && rescoreLocked && (
+                  <motion.p
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: "auto" }}
+                    exit={{ opacity: 0, height: 0 }}
+                    className="overflow-hidden text-xs leading-5 text-paper/55"
+                  >
+                    <span className="block pt-3.5">
+                      Asking the AI to pick again for another genre comes with Music Lover and Producer.{" "}
+                      <Link to="/pricing" className="text-orchid hover:underline">
+                        See plans
+                      </Link>
+                    </span>
+                  </motion.p>
+                )}
+              </AnimatePresence>
             </div>
+            )}
           </motion.div>
 
           {/* Stem mixer */}
@@ -1263,6 +1915,8 @@ export default function ResultPage() {
             </div>
           </motion.div>
         </motion.div>
+
+        {live && <SongCard song={song} loading={songLoading} onSearch={setSongQuery} />}
       </section>
 
       <ActionBar>
@@ -1280,6 +1934,30 @@ export default function ResultPage() {
             </span>
           </p>
           <motion.div layout className="flex w-full gap-2.5 sm:w-auto">
+            {libraryId ? (
+              <motion.button
+                layout
+                {...press}
+                type="button"
+                onClick={removeLoop}
+                disabled={deleting || !stored}
+                className={`${btn.secondary} flex-1 overflow-hidden sm:flex-none ${confirmDelete ? "!border-danger/40 !text-danger" : ""}`}
+              >
+                <AnimatePresence mode="wait" initial={false}>
+                  <motion.span
+                    key={deleting ? "deleting" : String(confirmDelete)}
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -6 }}
+                    transition={{ duration: 0.15 }}
+                    className="inline-flex items-center gap-2"
+                  >
+                    {deleting ? <LoaderCircle size={15} className="animate-spin" /> : <Trash2 size={15} />}
+                    {deleting ? "Removing…" : confirmDelete ? "Remove for good?" : "Remove"}
+                  </motion.span>
+                </AnimatePresence>
+              </motion.button>
+            ) : (
             <motion.button
               layout
               {...press}
@@ -1306,7 +1984,8 @@ export default function ResultPage() {
                 </motion.span>
               </AnimatePresence>
             </motion.button>
-            {live && !edit && (
+            )}
+            {live && !edit && !libraryId && (
               <Tooltip title="Download the sample as a WAV">
                 <motion.button
                   layout
@@ -1325,20 +2004,24 @@ export default function ResultPage() {
               {...press}
               type="button"
               onClick={save}
-              disabled={saving === "saving"}
+              disabled={saving === "saving" || (!!libraryId && !player.ready)}
               aria-busy={saving === "saving"}
               className={`${btn.primary} relative flex-1 overflow-hidden sm:flex-none`}
             >
               <AnimatePresence mode="wait" initial={false}>
                 <motion.span
-                  key={edit ? "edit" : live ? (isSaved ? "saved" : saving) : "demo"}
+                  key={libraryId ? "library" : edit ? "edit" : live ? (isSaved ? "saved" : saving) : "demo"}
                   initial={{ opacity: 0, y: 6 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -6 }}
                   transition={{ duration: 0.15 }}
                   className="inline-flex items-center gap-2"
                 >
-                  {edit ? (
+                  {libraryId ? (
+                    <>
+                      <Download size={16} /> Download WAV
+                    </>
+                  ) : edit ? (
                     <>
                       <Save size={16} /> Save loop
                     </>

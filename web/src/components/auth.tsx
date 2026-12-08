@@ -3,10 +3,12 @@ import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import Menu from "@mui/material/Menu";
 import MenuItem from "@mui/material/MenuItem";
 import Divider from "@mui/material/Divider";
-import { AudioLines, Library, LogOut, Plus, SlidersHorizontal, UserRound } from "lucide-react";
+import { AudioLines, CreditCard, Library, LogOut, Plus, SlidersHorizontal, Sparkles, UserRound } from "lucide-react";
 import { api, ApiError, session, type Tokens } from "../lib/api";
 import { AuthContext, useAccount, useAuth, type AuthState, type User } from "../lib/auth-context";
 import { btn } from "../lib/styles";
+import { useBilling } from "../lib/billing-api";
+import { PlanTag } from "./plans";
 
 type AuthResponse = { tokens: Tokens; user: User };
 
@@ -98,6 +100,9 @@ export function AccountActions() {
   if (status === "signed-out")
     return (
       <>
+        <Link to="/pricing" className={`${btn.ghost} h-9 max-sm:hidden`}>
+          Pricing
+        </Link>
         <Link to="/sign-in" className={`${btn.ghost} h-9`}>
           Sign in
         </Link>
@@ -109,9 +114,23 @@ export function AccountActions() {
     );
   return (
     <>
+      <UpgradeLink />
       <NewAnalysis />
       <AccountMenu />
     </>
+  );
+}
+
+/** On the free plan: a quiet way to the plans. */
+function UpgradeLink() {
+  const plan = useBilling().billing?.plan;
+  const { pathname } = useLocation();
+  if (plan !== "FREE" || pathname.startsWith("/pricing")) return null;
+  return (
+    <Link to="/pricing" className={`${btn.ghost} h-9 px-3 max-md:hidden`}>
+      <Sparkles size={14} className="text-orchid" />
+      Upgrade
+    </Link>
   );
 }
 
@@ -132,6 +151,7 @@ export function Avatar({ size = 32 }: { size?: number }) {
 const menuLinks = [
   { to: "/account/sounds", label: "My sounds", icon: AudioLines },
   { to: "/library", label: "Saved loops", icon: Library },
+  { to: "/account/plan", label: "Plan & billing", icon: CreditCard },
   { to: "/account/preferences", label: "Preferences", icon: SlidersHorizontal },
   { to: "/account/profile", label: "Profile", icon: UserRound },
 ];
@@ -142,6 +162,7 @@ function AccountMenu() {
   const navigate = useNavigate();
   const { signOut } = useAuth();
   const { name, email } = useAccount();
+  const plan = useBilling().billing?.plan;
   const go = (to: string) => {
     setAnchor(null);
     navigate(to);
@@ -171,6 +192,7 @@ function AccountMenu() {
           <div className="min-w-0">
             <p className="truncate text-sm font-medium text-paper">{name}</p>
             <p className="truncate text-xs text-paper/50">{email}</p>
+            {plan && <PlanTag plan={plan} className="mt-1.5" />}
           </div>
         </div>
         <Divider sx={{ my: 0.5 }} />

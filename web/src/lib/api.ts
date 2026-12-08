@@ -33,6 +33,9 @@ export class ApiError extends Error {
   status: number;
   /** Field errors from validation, keyed like "body.email". */
   errors: Record<string, string[]> | undefined;
+  /** A plan limit (402): "LimitReached" or "PlanRequired", and the plan that allows it. */
+  type: string | undefined;
+  upgrade: string | null | undefined;
   constructor(status: number, message: string, errors?: Record<string, string[]>) {
     super(message);
     this.status = status;
@@ -69,21 +72,37 @@ function refresh(): Promise<boolean> {
   return refreshing;
 }
 
+/**
+ * fetch() with the session's access token, refreshed once if it has expired.
+ * For requests api() can't make: raw uploads whose replies aren't { data }.
+ */
+export async function authFetch(url: string, init: RequestInit = {}, retry = true): Promise<Response> {
+  const tokens = session.get();
+  const headers = new Headers(init.headers);
+  if (tokens) headers.set("Authorization", `Bearer ${tokens.accessToken}`);
+  const res = await fetch(url, { ...init, headers });
+  if (tokens && retry && (res.status === 401 || res.status === 403) && (await refresh())) return authFetch(url, init, false);
+  return res;
+}
+
 type Options = { method?: string; body?: unknown; auth?: boolean };
 
 /** Calls /api<path> and returns the response's `data`. Throws ApiError. */
 export async function api<T>(path: string, { method = "GET", body, auth = true }: Options = {}, retry = true): Promise<T> {
   const tokens = auth ? session.get() : null;
   let res: Response;
+  // FormData sets its own multipart Content-Type (with the boundary); a Blob is sent as is.
+  const raw = body instanceof FormData || body instanceof Blob;
   try {
     res = await fetch(`/api${path}`, {
       method,
       headers: {
-        // FormData sets its own multipart Content-Type (with the boundary).
-        ...(body instanceof FormData ? {} : { "Content-Type": "application/json" }),
+        ...(body instanceof FormData
+          ? {}
+          : { "Content-Type": body instanceof Blob ? body.type || "application/octet-stream" : "application/json" }),
         ...(tokens ? { Authorization: `Bearer ${tokens.accessToken}` } : {}),
       },
-      ...(body === undefined ? {} : { body: body instanceof FormData ? body : JSON.stringify(body) }),
+      ...(body === undefined ? {} : { body: raw ? body : JSON.stringify(body) }),
     });
   } catch {
     throw new ApiError(0, UNREACHABLE);
@@ -96,13 +115,23 @@ export async function api<T>(path: string, { method = "GET", body, auth = true }
   const json = (await res.json().catch(() => null)) as {
     data?: T;
     message?: string;
-    error?: string;
+    error?: string | { type?: string; message?: string; upgrade?: string | null };
     errors?: Record<string, string[]>;
   } | null;
   if (!res.ok) {
-    // The dev proxy answers 5xx with no body when the server is down.
-    if (!json && res.status >= 500) throw new ApiError(0, UNREACHABLE);
-    throw new ApiError(res.status, json?.message || json?.error || `Request failed (${res.status})`, json?.errors);
+    // The dev proxy answers 502/503/504 with no body when the server is down.
+    if (!json && res.status >= 502 && res.status <= 504) throw new ApiError(0, UNREACHABLE);
+    if (!json && res.status >= 500)
+      throw new ApiError(res.status, "The server hit an error. Its terminal has the details.");
+    const detail = typeof json?.error === "object" ? json.error : null;
+    const err = new ApiError(
+      res.status,
+      json?.message || detail?.message || (typeof json?.error === "string" ? json.error : "") || `Request failed (${res.status})`,
+      json?.errors,
+    );
+    err.type = detail?.type;
+    err.upgrade = detail?.upgrade;
+    throw err;
   }
   return json?.data as T;
 }

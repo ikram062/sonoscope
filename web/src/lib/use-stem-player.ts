@@ -32,6 +32,19 @@ export type MetronomeSettings = {
 
 let noiseBuffer: AudioBuffer | null = null;
 
+/** A WAV file's sample rate, from its fmt chunk (null if it isn't a WAV). */
+export function wavRate(data: ArrayBuffer): number | null {
+  const v = new DataView(data);
+  const tag = (o: number) => String.fromCharCode(v.getUint8(o), v.getUint8(o + 1), v.getUint8(o + 2), v.getUint8(o + 3));
+  if (data.byteLength < 12 || tag(0) !== "RIFF" || tag(8) !== "WAVE") return null;
+  for (let o = 12; o + 8 <= data.byteLength; ) {
+    const size = v.getUint32(o + 4, true);
+    if (tag(o) === "fmt " && o + 16 <= data.byteLength) return v.getUint32(o + 12, true);
+    o += 8 + size + (size & 1);
+  }
+  return null;
+}
+
 /**
  * A soft woodblock-style tick: a short sine "tok" with a quick pitch drop,
  * plus a 4 ms band-passed noise transient so it cuts through a busy mix.
@@ -202,7 +215,21 @@ function rawPeaks(buffer: AudioBuffer) {
  * sample-aligned, and each track has its own gain for mute/solo/volume.
  * Sources that fail to load are skipped and listed in `failed`.
  */
-export function useStemPlayer(sources: PlayerSource[] | null) {
+/**
+ * Where the sources sit in the song, when they don't cover all of it: a saved
+ * loop's stems are just the loop. Positions, loops and seeks stay in song
+ * seconds; `start` is where the buffers begin, `duration` the song's length.
+ * `preLooped`: the buffers are already seamless loops (saved samples), so
+ * looping their whole length plays them as they are, without a second fade.
+ */
+export type PlayerWindow = { start: number; duration: number; preLooped?: boolean };
+
+export function useStemPlayer(sources: PlayerSource[] | null, window?: PlayerWindow) {
+  const win = useRef<PlayerWindow | undefined>(window);
+  useEffect(() => {
+    win.current = window;
+  });
+  const winStart = () => win.current?.start ?? 0;
   const ctx = useRef<AudioContext | null>(null);
   const tracks = useRef<Loaded[]>([]);
   const playing = useRef<AudioBufferSourceNode[]>([]);
@@ -228,33 +255,44 @@ export function useStemPlayer(sources: PlayerSource[] | null) {
   useEffect(() => {
     if (!sources) return;
     let cancelled = false;
-    const ac = new AudioContext();
-    ctx.current = ac;
-    const mg = ac.createGain();
-    mg.gain.value = metro.current.volume;
-    mg.connect(ac.destination);
-    metroGain.current = mg;
+    let ac: AudioContext | null = null;
 
-    Promise.all(
-      sources.map(async (s) => {
-        try {
-          const bytes =
-            typeof s.data === "string"
-              ? await fetch(s.data).then((r) => {
-                  if (!r.ok) throw new Error(`HTTP ${r.status}`);
-                  return r.arrayBuffer();
-                })
-              : await s.data.arrayBuffer();
-          const buffer = await ac.decodeAudioData(bytes);
-          if (!cancelled) setLoaded((n) => n + 1);
-          return { key: s.key, buffer };
-        } catch {
-          if (!cancelled) setFailed((f) => [...f, s.key]);
-          return null;
-        }
-      }),
-    ).then((results) => {
+    const fetched = sources.map(async (s) =>
+      typeof s.data === "string"
+        ? fetch(s.data).then((r) => {
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            return r.arrayBuffer();
+          })
+        : s.data.arrayBuffer(),
+    );
+    // Saved loops play at their own sample rate: resampled, a loop is no longer
+    // a whole number of samples long and its length drifts from the region's.
+    const rate = win.current?.preLooped
+      ? fetched[0].then(wavRate, () => null)
+      : Promise.resolve(null);
+    void rate.then((sampleRate) => {
       if (cancelled) return;
+      ac = sampleRate ? new AudioContext({ sampleRate }) : new AudioContext();
+      ctx.current = ac;
+      const mg = ac.createGain();
+      mg.gain.value = metro.current.volume;
+      mg.connect(ac.destination);
+      metroGain.current = mg;
+      return Promise.all(
+        sources.map(async (s, i) => {
+          try {
+            const buffer = await ac!.decodeAudioData(await fetched[i]);
+            if (!cancelled) setLoaded((n) => n + 1);
+            return { key: s.key, buffer };
+          } catch {
+            if (!cancelled) setFailed((f) => [...f, s.key]);
+            return null;
+          }
+        }),
+      ).then((results) => [ac!, results] as const);
+    }).then((done) => {
+      if (cancelled || !done) return;
+      const [ac, results] = done;
       const ok = results.filter((r): r is { key: string; buffer: AudioBuffer } => r !== null);
       tracks.current = ok.map(({ key, buffer }) => {
         const gain = ac.createGain();
@@ -270,7 +308,7 @@ export function useStemPlayer(sources: PlayerSource[] | null) {
       // sqrt keeps quiet material visible without hiding loudness differences.
       setInfo(ok.map((r, i) => ({ key: r.key, peaks: raw[i].map((p) => Math.max(4, Math.sqrt(p / top) * 100)) })));
       // The first source defines the timeline (the stems; an untrimmed original is longer).
-      setDuration(ok[0]?.buffer.duration ?? 0);
+      setDuration(win.current?.duration ?? (ok[0] ? ok[0].buffer.duration + winStart() : 0));
       offset.current = 0;
       setReady(true);
     });
@@ -285,7 +323,7 @@ export function useStemPlayer(sources: PlayerSource[] | null) {
       setReady(false);
       setFailed([]);
       setInfo([]);
-      void ac.close();
+      void ac?.close();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sig]);
@@ -382,8 +420,10 @@ export function useStemPlayer(sources: PlayerSource[] | null) {
     const cached = loopBuffers.current.get(track.key);
     if (cached?.source === buffer && cached.region === region) return cached.buffer;
     const sr = buffer.sampleRate;
-    const a = Math.max(0, Math.round(l.start * sr));
-    const b = Math.min(buffer.length, Math.max(a + 1, Math.round(l.end * sr)));
+    const a = Math.max(0, Math.round((l.start - winStart()) * sr));
+    const b = Math.min(buffer.length, Math.max(a + 1, Math.round((l.end - winStart()) * sr)));
+    // A saved sample looped whole is already seamless: play it untouched.
+    if (win.current?.preLooped && a <= 2 && b >= buffer.length - 2) return buffer;
     const out = ac.createBuffer(buffer.numberOfChannels, b - a, sr);
     seamlessChannels(channelsOf(buffer), a, b, sr).forEach((ch, c) => out.copyToChannel(ch, c));
     loopBuffers.current.set(track.key, { source: buffer, region, buffer: out });
@@ -413,7 +453,8 @@ export function useStemPlayer(sources: PlayerSource[] | null) {
           node.start(when, from - l.start);
         } else {
           node.buffer = buffer;
-          node.start(when, from, Math.max(0, duration - from));
+          const at = Math.max(0, from - winStart());
+          node.start(when, at, Math.max(0, buffer.duration - at));
         }
         return node;
       });
@@ -431,7 +472,7 @@ export function useStemPlayer(sources: PlayerSource[] | null) {
         };
       setIsPlaying(true);
     },
-    [duration, resetGrid, scheduleClicks, loopBuffer],
+    [resetGrid, scheduleClicks, loopBuffer],
   );
 
   // Click scheduler: every 25 ms, queue the clicks due in the next ~120 ms on
@@ -485,7 +526,9 @@ export function useStemPlayer(sources: PlayerSource[] | null) {
     if (!list.length || !tracks.current.length) return null;
     const sr = tracks.current[0].buffer.sampleRate;
     const total = tracks.current[0].buffer.length;
-    const window = (t0: number, n: number) => {
+    const shift = Math.round(winStart() * sr);
+    const window = (at: number, n: number) => {
+      const t0 = at - shift;
       if (t0 < 0 || t0 + n > total) return null;
       const out = new Float32Array(n);
       for (const t of list) {
@@ -505,14 +548,15 @@ export function useStemPlayer(sources: PlayerSource[] | null) {
     const list = tracks.current;
     if (!list.length) return null;
     const sr = list[0].buffer.sampleRate;
-    const a = Math.max(0, Math.round(region.start * sr));
-    const b = Math.min(list[0].buffer.length, Math.round(region.end * sr));
+    const a = Math.max(0, Math.round((region.start - winStart()) * sr));
+    const b = Math.min(list[0].buffer.length, Math.round((region.end - winStart()) * sr));
+    const whole = !!win.current?.preLooped && a <= 2 && b >= list[0].buffer.length - 2;
     const channels = Math.max(...list.map((t) => t.buffer.numberOfChannels));
     const out = Array.from({ length: channels }, () => new Float32Array(Math.max(0, b - a)));
     for (const t of list) {
       const g = gains[t.key] ?? 0;
       if (!g) continue;
-      const loop = seamlessChannels(channelsOf(t.buffer), a, b, sr);
+      const loop = whole ? channelsOf(t.buffer).map((ch) => ch.slice(a, b)) : seamlessChannels(channelsOf(t.buffer), a, b, sr);
       for (let c = 0; c < channels; c++) {
         const src = loop[Math.min(c, loop.length - 1)]; // a mono stem fills every channel
         const dst = out[c];

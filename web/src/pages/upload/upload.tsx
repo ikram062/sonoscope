@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion, useAnimate, useAnimationFrame, useMotionValue } from "motion/react";
 import Tooltip from "@mui/material/Tooltip";
 import {
@@ -24,6 +24,9 @@ import { btn } from "../../lib/styles";
 import { alpha, formatBytes, formatTime, genreColor, genres } from "../../lib/sonoscope";
 import { fadeUp, press, stagger } from "../../lib/motion";
 import { usePreferences } from "../../lib/preferences";
+import { GENRE_LABEL } from "../../lib/analyze-api";
+import { detectGenre, genreExcerpts, type GenreGuess } from "../../lib/song-api";
+import { remaining, useBilling } from "../../lib/billing-api";
 
 const genreMeta: Record<string, { hint: string; icon: typeof Drum }> = {
   "Hip-Hop": { hint: "Drum breaks & chops", icon: Drum },
@@ -100,6 +103,82 @@ function Summary({ genre, file, ready }: { genre: string; file: File | null; rea
   );
 }
 
+type Detect = { status: "listening" } | { status: "done"; result: GenreGuess } | { status: "failed" } | null;
+
+/** "Hip-Hop" for HIP_HOP; "Rock" for the families the app files under Other. */
+const soundName = (g: string | undefined) => (g ? (GENRE_LABEL[g] ?? g.charAt(0) + g.slice(1).toLowerCase()) : "");
+
+/** Under the track: the genre Sonoscope hears in it, and a way to use it. */
+function GenreDetect({ detect, genre, onUse }: { detect: Detect; genre: string; onUse: (g: string) => void }) {
+  if (!detect) return null;
+  const r = detect.status === "done" ? detect.result : null;
+  const found = r?.genre ? GENRE_LABEL[r.genre] : null;
+  const unsure = r && !r.genre && r.guess ? soundName(r.guess) : null;
+  return (
+    <div aria-live="polite" className="mt-3 min-h-9">
+      <AnimatePresence mode="wait" initial={false}>
+        {detect.status === "listening" ? (
+          <motion.p
+            key="listening"
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            className="flex items-center gap-2.5 py-2 text-xs text-paper/50"
+          >
+            <span aria-hidden className="flex h-3 items-end gap-[2px]">
+              {[0, 1, 2, 3].map((i) => (
+                <motion.span
+                  key={i}
+                  className="w-[2px] rounded-full bg-paper/60"
+                  animate={{ height: ["30%", "100%", "30%"] }}
+                  transition={{ duration: 0.7, repeat: Infinity, delay: i * 0.12, ease: "easeInOut" }}
+                />
+              ))}
+            </span>
+            Listening for the genre…
+          </motion.p>
+        ) : r && (found || unsure) ? (
+          <motion.div
+            key="done"
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0 }}
+            className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-1 text-xs"
+          >
+            <span className="flex items-center gap-2 text-paper/55">
+              <Sparkles size={13} className="text-paper/45" />
+              {found ? "Sounds like" : "Could be"}
+              <span className="flex items-center gap-1.5 font-medium text-paper/90">
+                <span className="size-1.5 rounded-full" style={{ background: genreColor[found ?? "Other"] }} />
+                {r.source === "audio" ? soundName(r.label) : found}
+              </span>
+            </span>
+            {r.source === "audio" && r.styles?.length ? (
+              <span className="text-paper/35">{r.styles.slice(0, 3).map((x) => x.style).join(" · ")}</span>
+            ) : r.source === "catalogue" ? (
+              <span className="text-paper/35">Apple Music lists it as {r.label}</span>
+            ) : null}
+            {found && genre !== found && (
+              <button
+                type="button"
+                onClick={() => onUse(found)}
+                className="ml-auto rounded-md border border-white/[.12] px-2.5 py-1 text-paper/75 transition-colors hover:border-white/25 hover:text-paper"
+              >
+                Use {found}
+              </button>
+            )}
+            {found && genre === found && (
+              <span className="ml-auto flex items-center gap-1 text-mint">
+                <Check size={13} /> Genre set
+              </span>
+            )}
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
+    </div>
+  );
+}
+
 function LoadingWave() {
   return (
     <div className="flex h-[88px] items-center gap-[3px] rounded-xl border border-white/[.06] bg-white/[.02] px-4">
@@ -137,6 +216,27 @@ export default function UploadPage() {
     if (playing && a?.duration) head.set((a.currentTime / a.duration) * 100);
   });
   const [dropScope, animateDrop] = useAnimate<HTMLDivElement>();
+  // The genre heard in the track. It's applied unless you picked one yourself.
+  const [detect, setDetect] = useState<Detect>(null);
+  const picked = useRef(false);
+  const detectSeq = useRef(0);
+  const pick = (g: string) => {
+    picked.current = true;
+    setGenre(g);
+  };
+  const listen = (f: File, a: AudioBuffer) => {
+    const seq = ++detectSeq.current;
+    setDetect({ status: "listening" });
+    genreExcerpts(a)
+      .then((wav) => detectGenre(f.name, wav))
+      .then((result) => {
+        if (seq !== detectSeq.current) return;
+        setDetect({ status: "done", result });
+        const label = result.genre ? GENRE_LABEL[result.genre] : null;
+        if (label && genres.includes(label) && !picked.current) setGenre(label);
+      })
+      .catch(() => seq === detectSeq.current && setDetect({ status: "failed" }));
+  };
 
   useEffect(() => () => void (url && URL.revokeObjectURL(url)), [url]);
 
@@ -149,6 +249,8 @@ export default function UploadPage() {
     setPlaying(false);
     setPos(0);
     head.set(0);
+    detectSeq.current++;
+    setDetect(null);
     if (input.current) input.current.value = "";
   };
 
@@ -184,6 +286,7 @@ export default function UploadPage() {
         const top = Math.max(...peaks) || 1;
         setBars(peaks.map((p) => Math.max(6, (p / top) * 100)));
         setDuration(a.duration);
+        listen(f, a);
       })
       .catch(() => setBars(null))
       .finally(() => {
@@ -213,7 +316,15 @@ export default function UploadPage() {
     navigate("/processing", { state: { genre, fileName: file.name, duration, bars, file } });
   };
 
+  // This month's sample finds: a count by the button, and the plans when none are left.
+  const { billing } = useBilling();
+  const finds = billing?.usage.analyses ?? null;
+  const left = finds ? remaining(finds) : null;
+  const outOfFinds = left === 0;
+  const resets = billing ? new Date(billing.resetsAt).toLocaleDateString(undefined, { month: "long", day: "numeric" }) : "";
+
   const ready = !!file && !decoding;
+  const heard = detect?.status === "done" && detect.result.genre ? GENRE_LABEL[detect.result.genre] : null;
   const accent = genreColor[genre];
 
   return (
@@ -250,7 +361,7 @@ export default function UploadPage() {
                       type="button"
                       role="radio"
                       aria-checked={on}
-                      onClick={() => setGenre(g)}
+                      onClick={() => pick(g)}
                       className={`relative flex h-full w-full flex-col items-start rounded-xl border p-4 text-left transition-colors sm:p-5 ${on ? "" : "border-white/[.08] bg-white/[.02] hover:border-white/[.16] hover:bg-white/[.04]"}`}
                       style={on ? { borderColor: alpha(c, 0.55), background: alpha(c, 0.06) } : undefined}
                     >
@@ -265,6 +376,18 @@ export default function UploadPage() {
                       </span>
                       <span className="mt-5 text-[15px] font-medium tracking-[-.01em]">{g}</span>
                       <span className="mt-0.5 text-xs text-paper/45">{hint}</span>
+                      <AnimatePresence>
+                        {heard === g && (
+                          <motion.span
+                            initial={{ opacity: 0, scale: 0.8 }}
+                            animate={{ opacity: 1, scale: 1 }}
+                            exit={{ opacity: 0, scale: 0.8 }}
+                            className={`absolute top-3.5 rounded-full border border-white/[.12] bg-ink/60 px-2 py-0.5 text-[10px] font-medium uppercase tracking-[.08em] text-paper/70 ${on ? "right-10" : "right-3.5"}`}
+                          >
+                            Detected
+                          </motion.span>
+                        )}
+                      </AnimatePresence>
                       {on && (
                         <span
                           className="absolute right-3.5 top-3.5 grid size-5 place-items-center rounded-full text-on-accent"
@@ -374,6 +497,7 @@ export default function UploadPage() {
                         )}
                       </AnimatePresence>
                     </div>
+                    <GenreDetect detect={detect} genre={genre} onUse={pick} />
                     {url && (
                       <audio
                         ref={audio}
@@ -480,24 +604,43 @@ export default function UploadPage() {
               </p>
             </div>
           </div>
-          <motion.button
-            {...(ready ? press : {})}
-            type="button"
-            disabled={!ready}
-            onClick={analyze}
-            className={`${btn.primary} w-full sm:w-auto`}
-          >
-            {decoding ? (
-              <>
-                <AudioWaveform size={16} className="animate-pulse" />
-                Preparing…
-              </>
-            ) : (
-              <>
-                Analyze track <ArrowRight size={16} />
-              </>
-            )}
-          </motion.button>
+          {finds && finds.limit !== null && (
+            <Tooltip title={outOfFinds ? `They come back on ${resets}` : "Sample finds left this month"}>
+              <Link
+                to="/account/plan"
+                className="hidden shrink-0 text-right text-xs leading-[1.35] text-paper/45 transition-colors hover:text-paper/70 sm:block"
+              >
+                <span className={`font-mono ${outOfFinds ? "text-danger" : "text-paper/80"}`}>{left}</span>
+                <span className="text-paper/35"> / {finds.limit}</span>
+                <br />
+                finds left
+              </Link>
+            </Tooltip>
+          )}
+          {outOfFinds ? (
+            <Link to="/pricing" className={`${btn.primary} w-full sm:w-auto`}>
+              <Sparkles size={15} /> Get more sample finds
+            </Link>
+          ) : (
+            <motion.button
+              {...(ready ? press : {})}
+              type="button"
+              disabled={!ready}
+              onClick={analyze}
+              className={`${btn.primary} w-full sm:w-auto`}
+            >
+              {decoding ? (
+                <>
+                  <AudioWaveform size={16} className="animate-pulse" />
+                  Preparing…
+                </>
+              ) : (
+                <>
+                  Analyze track <ArrowRight size={16} />
+                </>
+              )}
+            </motion.button>
+          )}
         </div>
       </ActionBar>
     </>

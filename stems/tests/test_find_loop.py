@@ -73,6 +73,12 @@ def test_tempo_key_and_loop_grid(song):
         assert c["repeats"] >= 1
         assert c["reason"] and 2 <= len(c["reasons"]) <= 4
         assert set(c["loop_stems"]) <= {"VOCALS", "DRUMS", "BASS", "GUITAR", "PIANO", "OTHER"}
+        # The score's breakdown for the result page: every factor the genre weighs,
+        # weights summing to 1, ranked against the other windows.
+        assert c["considered"] > 1
+        assert {"seam", "unity", "phrase", "harmony"} <= {f["key"] for f in c["factors"]}
+        assert abs(sum(f["weight"] for f in c["factors"]) - 1) < 0.01
+        assert all(0 <= f["value"] <= 1 and 0 <= f["beats"] <= 1 and f["label"] for f in c["factors"])
 
 
 # Keys picked to hit both spellings (flats in major, sharps in minor), and

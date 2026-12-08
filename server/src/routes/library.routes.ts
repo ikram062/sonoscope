@@ -8,20 +8,30 @@ import { normalizeGenre } from '../services/analyze.services.js'
 import { cloudinaryReady, deleteFolder, uploadAudio } from '../services/cloudinary.services.js'
 import { STEM_NAMES } from '../services/stems.services.js'
 import { ApiResponse } from '../utils/apiResponse'
+import { PlanError, currentPlan, nextPlan, sendPlanError } from '../services/billing.services.js'
+import { PLANS, planInfo } from '../config/plans.js'
 
 // The signed-in user's saved loops. The audio lives on Cloudinary, under
 // sonoscope/<userId>/<loopId>/ (sample.wav + one WAV per stem); the rows in Postgres.
 //
 // GET    /api/library        the user's loops, newest first
-// POST   /api/library        multipart: meta (JSON), sample (WAV), vocals … other (WAVs)
+// GET    /api/library/:id    one loop, with what its page shows (details)
+// POST   /api/library        multipart: meta (JSON), details (JSON, optional),
+//                            sample (WAV), vocals … other (WAVs), original (WAV, optional)
+//                            Up to the plan's saved-loop limit; the stems are kept on Producer only.
 // DELETE /api/library/:id    remove a loop and its files
 
 const router = Router()
 router.use(requireAuth)
 
 const MAX_FILE = 60 * 1024 * 1024
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE, files: 7, fields: 1 } })
-const FIELDS = [{ name: 'sample', maxCount: 1 }, ...STEM_NAMES.map((name) => ({ name, maxCount: 1 }))]
+const MAX_DETAILS = 256 * 1024
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE, files: 8, fields: 2, fieldSize: MAX_DETAILS } })
+const FIELDS = [
+  { name: 'sample', maxCount: 1 },
+  { name: 'original', maxCount: 1 },
+  ...STEM_NAMES.map((name) => ({ name, maxCount: 1 })),
+]
 const STEM_TYPES = ['VOCALS', 'DRUMS', 'BASS', 'GUITAR', 'PIANO', 'OTHER'] as const
 
 const metaSchema = z
@@ -39,6 +49,11 @@ const metaSchema = z
     peaks: z.array(z.number().min(0).max(100)).max(512),
   })
   .refine((m) => m.end > m.start, { message: 'end must be after start', path: ['end'] })
+
+// What the loop's own page shows beyond the columns: the analysis' reasons and
+// mix, the beat grid inside the loop, the seam, the song's info. Free-form for
+// the client; only its size is bounded.
+const detailsSchema = z.record(z.string(), z.unknown())
 
 const isWav = (b: Buffer) => b.length > 44 && b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WAVE'
 
@@ -62,6 +77,7 @@ function view(row: Awaited<ReturnType<typeof findLoops>>[number]) {
       ? Object.fromEntries(STEM_NAMES.map((s) => [s, row.stems![s]]))
       : null,
     createdAt: row.createdAt,
+    details: (row.details ?? null) as Record<string, unknown> | null,
   }
 }
 
@@ -75,7 +91,17 @@ function findLoops(userId: string, id?: string) {
 
 router.get('/', async (req, res) => {
   const rows = await findLoops(req.user!.id)
-  ApiResponse.success(res, rows.map(view))
+  // The list doesn't need the details; the loop's page fetches them.
+  ApiResponse.success(res, rows.map((r) => ({ ...view(r), details: null })))
+})
+
+router.get('/:id', async (req, res) => {
+  const [row] = await findLoops(req.user!.id, String(req.params.id))
+  if (!row) {
+    res.status(404).json({ success: false, message: 'Loop not found' })
+    return
+  }
+  ApiResponse.success(res, view(row))
 })
 
 // multer's own errors (too big, too many files) as a 400 with a readable message.
@@ -91,7 +117,30 @@ function receive(req: Request, res: Response, next: NextFunction) {
   })
 }
 
-router.post('/', receive, async (req, res) => {
+// Refuse before receiving the upload when the plan's library is full.
+async function checkRoom(req: Request, res: Response, next: NextFunction) {
+  const user = req.user!
+  const plan = await currentPlan(user)
+  const info = planInfo(plan)
+  const limit = info.limits.savedLoops
+  if (limit !== null && (await prisma.sonofile.count({ where: { userId: user.id } })) >= limit) {
+    const upgrade = nextPlan(plan)
+    sendPlanError(
+      res,
+      new PlanError(
+        `Your library is full: ${info.name} keeps ${limit} loops. Remove one${upgrade ? `, or upgrade to ${PLANS[upgrade].name} to keep more` : ''}.`,
+        'LimitReached',
+        plan,
+        upgrade,
+      ),
+    )
+    return
+  }
+  res.locals.keepStems = info.features.savedStems
+  next()
+}
+
+router.post('/', checkRoom, receive, async (req, res) => {
   if (!cloudinaryReady()) {
     res.status(503).json({
       success: false,
@@ -112,6 +161,22 @@ router.post('/', receive, async (req, res) => {
     ApiResponse.badRequest(res, 'Invalid loop details', z.flattenError(meta.error).fieldErrors)
     return
   }
+  let details: Record<string, unknown> | null = null
+  if (req.body?.details) {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(String(req.body.details))
+    } catch {
+      ApiResponse.badRequest(res, 'details must be JSON')
+      return
+    }
+    const d = detailsSchema.safeParse(parsed)
+    if (!d.success) {
+      ApiResponse.badRequest(res, 'details must be a JSON object')
+      return
+    }
+    details = d.data
+  }
   const files = (req.files ?? {}) as Record<string, Express.Multer.File[]>
   const sample = files.sample?.[0]
   if (!sample || !isWav(sample.buffer)) {
@@ -119,9 +184,17 @@ router.post('/', receive, async (req, res) => {
     return
   }
   const stems = STEM_NAMES.map((s) => [s, files[s]?.[0]] as const)
-  const hasStems = stems.every(([, f]) => f && isWav(f.buffer))
-  if (stems.some(([, f]) => f) && !hasStems) {
+  const sentStems = stems.every(([, f]) => f && isWav(f.buffer))
+  if (stems.some(([, f]) => f) && !sentStems) {
     ApiResponse.badRequest(res, 'Send all six stems as WAV files, or none.')
+    return
+  }
+  // Keeping the stems (to remix a saved loop) is a Producer feature.
+  const hasStems = sentStems && res.locals.keepStems === true
+
+  const original = files.original?.[0]
+  if (original && !isWav(original.buffer)) {
+    ApiResponse.badRequest(res, 'The original must be a WAV file.')
     return
   }
 
@@ -129,11 +202,15 @@ router.post('/', receive, async (req, res) => {
   const id = randomUUID()
   const folder = `sonoscope/${userId}/${id}`
   let urls: [string, ...string[]]
+  let originalUrl: string | null = null
   try {
-    urls = (await Promise.all([
-      uploadAudio(sample.buffer, folder, 'sample'),
-      ...(hasStems ? stems.map(([s, f]) => uploadAudio(f!.buffer, folder, s)) : []),
-    ])) as [string, ...string[]]
+    ;[urls, originalUrl] = await Promise.all([
+      Promise.all([
+        uploadAudio(sample.buffer, folder, 'sample'),
+        ...(hasStems ? stems.map(([s, f]) => uploadAudio(f!.buffer, folder, s)) : []),
+      ]) as Promise<[string, ...string[]]>,
+      original ? uploadAudio(original.buffer, folder, 'original') : Promise.resolve(null),
+    ])
   } catch (err) {
     await deleteFolder(folder)
     res.status(502).json({ success: false, message: `Couldn't upload to Cloudinary: ${(err as Error).message}` })
@@ -158,6 +235,7 @@ router.post('/', receive, async (req, res) => {
         duration: m.duration,
         bars: m.bars,
         peaks: m.peaks,
+        ...(details || originalUrl ? { details: { ...details, ...(originalUrl ? { original: originalUrl } : {}) } as object } : {}),
         ...(hasStems
           ? { stems: { create: Object.fromEntries(STEM_NAMES.map((s, i) => [s, urls[i + 1]])) as Record<(typeof STEM_NAMES)[number], string> } }
           : {}),

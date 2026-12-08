@@ -331,7 +331,7 @@ class LoopAgentTools:
         """find_loop's result, with the model's pick, explanation and mix in place of the rule-based ones."""
         d = self.decision
         assert d is not None
-        best = _describe(self.windows[(d["bar"], d["bars"])], self.genre)
+        best = _describe(self.windows[(d["bar"], d["bars"])], self.genre, self.ctx["candidates"])
         best.update(reason=d["headline"], reasons=d["reasons"], score=d["match_score"],
                     mix=d["mix"], mix_notes=d["mix_notes"])
         picks = [best]
@@ -343,7 +343,7 @@ class LoopAgentTools:
             c = self._window(int(alt.get("start_bar", 0)), int(alt.get("bars", 0)))
             if c is None or len(picks) == 3 or (self.any_loopable and not is_loopable(c["features"])):
                 continue
-            desc = _describe(c, self.genre)
+            desc = _describe(c, self.genre, self.ctx["candidates"])
             if free(desc):
                 desc["reason"] = str(alt.get("why", desc["reason"])).strip() or desc["reason"]
                 desc["score"] = max(0, min(100, int(alt.get("match_score", desc["score"]))))

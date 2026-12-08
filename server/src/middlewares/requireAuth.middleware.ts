@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
 import prisma from "../db/prisma";
+import { billingSelect } from "../services/billing.services";
 
 export const requireAuth = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -14,11 +15,7 @@ export const requireAuth = async (req: Request, res: Response, next: NextFunctio
     const payload = jwt.verify(token, process.env.JWT_SECRET!) as any;
     const user = await prisma.user.findUnique({
       where: { id: payload.id },
-      select: {
-        id: true,
-        username: true,
-        email: true,
-      }
+      select: billingSelect,
     });
 
     if (!user) {

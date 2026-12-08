@@ -23,6 +23,18 @@ enum Genre {
   OTHER
 }
 
+enum Plan {
+  FREE
+  MUSIC_LOVER
+  PRODUCER
+}
+
+// What counts against a plan's monthly allowance (server/src/config/plans.ts).
+enum UsageKind {
+  ANALYSIS
+  SEPARATION
+}
+
 enum StemType {
   VOCALS
   DRUMS
@@ -39,7 +51,26 @@ model User {
   password  String
   genre     Genre?
   sonofiles Sonofile[]
+  usage     Usage[]
   createdAt DateTime   @default(now())
+
+  // The subscription. FREE with no Stripe ids until the user first pays.
+  plan                 Plan      @default(FREE)
+  stripeCustomerId     String?   @unique
+  stripeSubscriptionId String?   @unique
+  planStatus           String?   // Stripe's subscription status: active, past_due, canceled…
+  planRenewsAt         DateTime? // end of the paid period: renews, or ends if cancelling
+  planCancelling       Boolean   @default(false)
+}
+
+// One finished analysis or separation. Failed and cancelled jobs aren't counted.
+model Usage {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind      UsageKind
+  createdAt DateTime  @default(now())
+  @@index([userId, kind, createdAt])
 }
 
 model Sonofile {
@@ -59,6 +90,7 @@ model Sonofile {
   duration Float    @default(0)     // the song's length, seconds
   bars     Int      @default(4)
   peaks    Float[]  @default([])    // the song's waveform overview (0-100), for the library card
+  details  Json?                     // what the loop's page shows: reasons, mix, clicks, seam, song info, original loop
   createdAt DateTime @default(now())
   @@index([userId])
 }
