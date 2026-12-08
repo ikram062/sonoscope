@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { AnimatePresence, motion, useSpring } from "motion/react";
-import { ArrowLeft, Check, CircleAlert, FileAudio, LoaderCircle } from "lucide-react";
-import { Waveform } from "../../components/waveform";
-import { Eyebrow, Num, Serif } from "../../components/ui";
+import { AnimatePresence, motion, useSpring, useTransform } from "motion/react";
+import { ArrowLeft, ArrowRight, Check, CircleAlert, FileAudio, LoaderCircle, Sparkles } from "lucide-react";
+import { AnalysisVisual } from "../../components/analysis-visual";
+import { Eyebrow, Serif } from "../../components/ui";
 import { btn } from "../../lib/styles";
 import { alpha, demoWave, formatTime, genreColor, palette } from "../../lib/sonoscope";
 import { fadeUp, stagger } from "../../lib/motion";
@@ -15,6 +15,7 @@ import {
   type AnalyzeJob,
 } from "../../lib/analyze-api";
 import { StemApiError } from "../../lib/stems-api";
+import { refreshBilling } from "../../lib/billing-api";
 
 export type AnalysisState = {
   genre?: string;
@@ -113,8 +114,20 @@ export default function ProcessingPage() {
   // Drives the scan across the waveform without re-renders.
   const smooth = useSpring(2, { stiffness: 60, damping: 20 });
   useEffect(() => smooth.set(p), [p, smooth]);
+  // Separation fills the bar up to 80%: the scan crosses the whole song in that time.
+  const scan = useTransform(smooth, (v) => Math.min(100, (v / 80) * 100));
+  // The counter ticks every second or so: plain digits off the spring, a rolling
+  // digit would always be caught mid-roll.
+  const percent = useTransform(smooth, (v) => String(Math.min(100, Math.floor(v))));
+  const separation = stageIndex === 0 ? Math.min(1, elapsed / estimate) : 1;
+  const r = job?.result;
+  const pick: [number, number] | null = r ? [(r.best.start / r.duration) * 100, (r.best.end / r.duration) * 100] : null;
 
   const done = job?.status === "done";
+  // The finished analysis counts against the plan: show the new count everywhere.
+  useEffect(() => {
+    if (done) void refreshBilling();
+  }, [done]);
   useEffect(() => {
     if (!done || !job) return;
     const t = setTimeout(
@@ -130,6 +143,36 @@ export default function ProcessingPage() {
     if (jobId.current) void deleteAnalysis(jobId.current);
     navigate("/upload");
   };
+
+  if (error && (error.type === "LimitReached" || error.type === "PlanRequired")) {
+    return (
+      <section className="container-page flex min-h-[calc(100vh-4rem)] flex-col justify-center py-12">
+        <motion.div variants={fadeUp} className="glass mx-auto w-full max-w-lg rounded-2xl p-8 text-center">
+          <span className="mx-auto grid size-11 place-items-center rounded-full border border-orchid/30 bg-orchid/10 text-orchid">
+            <Sparkles size={19} />
+          </span>
+          <h1 className="mt-5 text-2xl font-medium tracking-[-.03em]">
+            {error.type === "LimitReached" ? (
+              <>
+                That's this month's <Serif>sample finds.</Serif>
+              </>
+            ) : (
+              "That's a paid feature"
+            )}
+          </h1>
+          <p className="mt-3 text-sm leading-6 text-paper/55">{error.message}</p>
+          <div className="mt-7 flex flex-wrap justify-center gap-3">
+            <Link to="/pricing" className={btn.primary}>
+              See plans <ArrowRight size={16} />
+            </Link>
+            <Link to="/upload" className={btn.secondary}>
+              Back to upload
+            </Link>
+          </div>
+        </motion.div>
+      </section>
+    );
+  }
 
   if (error) {
     return (
@@ -201,20 +244,18 @@ export default function ProcessingPage() {
               </p>
             </div>
             <span className="text-2xl font-medium leading-none tracking-[-.03em] text-paper/90">
-              <Num value={Math.floor(p)} suffix="%" />
+              <motion.span className="font-mono tabular-nums">{percent}</motion.span>
+              <span className="ml-0.5 font-mono text-base text-paper/40">%</span>
             </span>
           </div>
 
           <div className="px-5 pb-5 pt-4">
-            <Waveform
-              compact
-              framed={false}
+            <AnalysisVisual
               bars={state.bars ?? PLACEHOLDER_WAVE}
-              start={0}
-              end={100}
-              duration={state.duration || 1}
-              color={palette.mint}
-              playhead={smooth}
+              stage={done ? 4 : stageIndex}
+              separation={separation}
+              scan={scan}
+              pick={pick}
             />
             <div
               role="progressbar"

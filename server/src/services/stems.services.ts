@@ -50,6 +50,8 @@ export async function startJob(opts: {
   fileName: string
   clipSeconds: number | null
   device: string
+  /** Called once when the job ends: true if it finished with a result. */
+  onEnd?: (ok: boolean) => void
 }): Promise<Job> {
   const id = randomUUID()
   acquireHeavyJob(id) // throws HeavyJobBusyError if a separation or analysis is running
@@ -86,10 +88,17 @@ export async function startJob(opts: {
   let stderr = ''
   proc.stdout.on('data', (d) => (stdout += d))
   proc.stderr.on('data', (d) => (stderr += d))
+  let ended = false
+  const end = () => {
+    if (ended) return
+    ended = true
+    opts.onEnd?.(job.status === 'done')
+  }
   proc.on('error', (err) => {
     releaseHeavyJob(id)
     job.status = 'error'
     job.error = { type: 'SpawnError', message: `Could not start ${PYTHON}: ${err.message}` }
+    end()
   })
   proc.on('close', () => {
     releaseHeavyJob(id)
@@ -97,7 +106,7 @@ export async function startJob(opts: {
     job.finishedAt = Date.now()
     // The user's upload isn't needed once the stems exist (or the job failed).
     void rm(input, { force: true })
-    if (job.status !== 'running') return
+    if (job.status !== 'running') return end()
     const last = stdout.trim().split('\n').pop() ?? ''
     try {
       const result = JSON.parse(last)
@@ -117,6 +126,7 @@ export async function startJob(opts: {
         message: stderr.trim().split('\n').slice(-5).join('\n') || 'separate.py exited without a result',
       }
     }
+    end()
   })
 
   return job

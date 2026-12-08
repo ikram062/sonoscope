@@ -103,6 +103,7 @@ export function Footer() {
             ["Stem Separator", "/stems"],
             ["AI Sample Finder", "/upload"],
             ["Library", "/library"],
+            ["Pricing", "/pricing"],
           ]}
         />
         <FooterColumn

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { seamRatio } from "./seam";
 
 /** One audio source in the mixer. `data` is a URL to fetch or a local File. */
 export type PlayerSource = { key: string; data: string | File };
@@ -9,7 +10,7 @@ export type PlayerTrack = {
   peaks: number[];
 };
 
-type Loaded = { key: string; buffer: AudioBuffer; gain: GainNode };
+type Loaded = { key: string; buffer: AudioBuffer; gain: GainNode; meter: AnalyserNode };
 
 const PEAK_COUNT = 160;
 
@@ -30,6 +31,19 @@ export type MetronomeSettings = {
 };
 
 let noiseBuffer: AudioBuffer | null = null;
+
+/** A WAV file's sample rate, from its fmt chunk (null if it isn't a WAV). */
+export function wavRate(data: ArrayBuffer): number | null {
+  const v = new DataView(data);
+  const tag = (o: number) => String.fromCharCode(v.getUint8(o), v.getUint8(o + 1), v.getUint8(o + 2), v.getUint8(o + 3));
+  if (data.byteLength < 12 || tag(0) !== "RIFF" || tag(8) !== "WAVE") return null;
+  for (let o = 12; o + 8 <= data.byteLength; ) {
+    const size = v.getUint32(o + 4, true);
+    if (tag(o) === "fmt " && o + 16 <= data.byteLength) return v.getUint32(o + 12, true);
+    o += 8 + size + (size & 1);
+  }
+  return null;
+}
 
 /**
  * A soft woodblock-style tick: a short sine "tok" with a quick pitch drop,
@@ -71,13 +85,21 @@ function click(ac: AudioContext, out: AudioNode, when: number, accent: boolean) 
 }
 
 /** 16-bit PCM WAV from planar float channels. */
-function encodeWav(channels: Float32Array[], sampleRate: number): Blob {
+/**
+ * 16-bit PCM WAV. With `beats`, it also carries the loop for samplers and DAWs:
+ * a `smpl` chunk (one forward loop over the whole file) and an `acid` chunk
+ * (number of beats, 4/4, and the tempo that makes the file exactly that many
+ * beats), so Ableton, FL Studio and friends import it as a loop in time.
+ */
+export function encodeWav(channels: Float32Array[], sampleRate: number, beats?: number): Blob {
   const frames = channels[0]?.length ?? 0;
   const n = channels.length;
-  const view = new DataView(new ArrayBuffer(44 + frames * n * 2));
+  const dataBytes = frames * n * 2;
+  const loopChunks = beats && frames ? 8 + 60 + 8 + 24 : 0;
+  const view = new DataView(new ArrayBuffer(44 + loopChunks + dataBytes));
   const text = (o: number, t: string) => [...t].forEach((c, i) => view.setUint8(o + i, c.charCodeAt(0)));
   text(0, "RIFF");
-  view.setUint32(4, 36 + frames * n * 2, true);
+  view.setUint32(4, 36 + loopChunks + dataBytes, true);
   text(8, "WAVE");
   text(12, "fmt ");
   view.setUint32(16, 16, true);
@@ -87,9 +109,30 @@ function encodeWav(channels: Float32Array[], sampleRate: number): Blob {
   view.setUint32(28, sampleRate * n * 2, true);
   view.setUint16(32, n * 2, true);
   view.setUint16(34, 16, true);
-  text(36, "data");
-  view.setUint32(40, frames * n * 2, true);
-  let o = 44;
+  let o = 36;
+  if (loopChunks) {
+    text(o, "smpl");
+    view.setUint32(o + 4, 60, true);
+    view.setUint32(o + 16, Math.round(1e9 / sampleRate), true); // sample period, ns
+    view.setUint32(o + 20, 60, true); // MIDI unity note
+    view.setUint32(o + 36, 1, true); // one loop
+    view.setUint32(o + 52, 0, true); // forward, from the first sample
+    view.setUint32(o + 56, frames - 1, true); // to the last (inclusive)
+    o += 68;
+    text(o, "acid");
+    view.setUint32(o + 4, 24, true);
+    view.setUint32(o + 8, 0x04, true); // a stretchable loop, not a one-shot
+    view.setUint16(o + 12, 60, true);
+    view.setUint16(o + 14, 0x8000, true);
+    view.setUint32(o + 20, Math.round(beats!), true);
+    view.setUint16(o + 24, 4, true);
+    view.setUint16(o + 26, 4, true);
+    view.setFloat32(o + 28, (beats! * 60 * sampleRate) / frames, true);
+    o += 32;
+  }
+  text(o, "data");
+  view.setUint32(o + 4, dataBytes, true);
+  o += 8;
   for (let i = 0; i < frames; i++)
     for (let c = 0; c < n; c++) {
       const v = Math.max(-1, Math.min(1, channels[c][i]));
@@ -98,6 +141,62 @@ function encodeWav(channels: Float32Array[], sampleRate: number): Blob {
     }
   return new Blob([view], { type: "audio/wav" });
 }
+
+const SEAM_FADE_S = 0.02;
+const SEAM_SHORT_S = 0.005;
+const QUIET_LEAD = 0.25;
+
+/**
+ * Samples [a, b) of every channel of one track, ready to loop without a click
+ * or a dip. Same as `seamless()` in stems/analyze.py, so what you hear is what
+ * you download:
+ * - the last 20 ms are crossfaded into the audio just before `a`, so the wrap
+ *   from the end back to the start continues the waveform as the song does;
+ * - when that lead-in is much quieter than the loop's end (the song starts
+ *   there, or a break precedes the loop), the fade is cut to 5 ms, so there's
+ *   no 20 ms hole before every downbeat.
+ * The fade length is decided once for all channels, so they stay in step.
+ */
+export function seamlessChannels(src: Float32Array[], a: number, b: number, sampleRate: number) {
+  const outs = src.map((ch) => ch.slice(a, b));
+  const len = outs[0]?.length ?? 0;
+  const n = Math.min(Math.round(SEAM_FADE_S * sampleRate), Math.floor(len / 4));
+  if (n <= 0) return outs;
+  // Nothing before the song's start: the lead-in is silence there.
+  const lead = (ch: Float32Array, i: number) => (a - n + i >= 0 ? ch[a - n + i] : 0);
+  let leadSq = 0;
+  let tailSq = 0;
+  for (const ch of src)
+    for (let i = 0; i < n; i++) {
+      leadSq += lead(ch, i) ** 2;
+      tailSq += ch[b - n + i] ** 2;
+    }
+  if (Math.sqrt(leadSq) < QUIET_LEAD * Math.sqrt(tailSq)) {
+    const short = Math.max(1, Math.min(n, Math.round(SEAM_SHORT_S * sampleRate)));
+    const lost = n - short;
+    // Same lead-in positions as the full fade, shifted to the last `short` samples.
+    for (let c = 0; c < src.length; c++) {
+      const out = outs[c];
+      for (let i = 0; i < short; i++) {
+        const w = Math.sin((0.5 * Math.PI * i) / Math.max(1, short - 1)) ** 2;
+        const j = len - short + i;
+        out[j] = out[j] * (1 - w) + lead(src[c], lost + i) * w;
+      }
+    }
+    return outs;
+  }
+  for (let c = 0; c < src.length; c++) {
+    const out = outs[c];
+    for (let i = 0; i < n; i++) {
+      const w = Math.sin((0.5 * Math.PI * i) / Math.max(1, n - 1)) ** 2;
+      const j = len - n + i;
+      out[j] = out[j] * (1 - w) + lead(src[c], i) * w;
+    }
+  }
+  return outs;
+}
+
+const channelsOf = (b: AudioBuffer) => Array.from({ length: b.numberOfChannels }, (_, c) => b.getChannelData(c));
 
 function rawPeaks(buffer: AudioBuffer) {
   const channels = Array.from({ length: buffer.numberOfChannels }, (_, c) => buffer.getChannelData(c));
@@ -116,7 +215,21 @@ function rawPeaks(buffer: AudioBuffer) {
  * sample-aligned, and each track has its own gain for mute/solo/volume.
  * Sources that fail to load are skipped and listed in `failed`.
  */
-export function useStemPlayer(sources: PlayerSource[] | null) {
+/**
+ * Where the sources sit in the song, when they don't cover all of it: a saved
+ * loop's stems are just the loop. Positions, loops and seeks stay in song
+ * seconds; `start` is where the buffers begin, `duration` the song's length.
+ * `preLooped`: the buffers are already seamless loops (saved samples), so
+ * looping their whole length plays them as they are, without a second fade.
+ */
+export type PlayerWindow = { start: number; duration: number; preLooped?: boolean };
+
+export function useStemPlayer(sources: PlayerSource[] | null, window?: PlayerWindow) {
+  const win = useRef<PlayerWindow | undefined>(window);
+  useEffect(() => {
+    win.current = window;
+  });
+  const winStart = () => win.current?.start ?? 0;
   const ctx = useRef<AudioContext | null>(null);
   const tracks = useRef<Loaded[]>([]);
   const playing = useRef<AudioBufferSourceNode[]>([]);
@@ -142,45 +255,60 @@ export function useStemPlayer(sources: PlayerSource[] | null) {
   useEffect(() => {
     if (!sources) return;
     let cancelled = false;
-    const ac = new AudioContext();
-    ctx.current = ac;
-    const mg = ac.createGain();
-    mg.gain.value = metro.current.volume;
-    mg.connect(ac.destination);
-    metroGain.current = mg;
+    let ac: AudioContext | null = null;
 
-    Promise.all(
-      sources.map(async (s) => {
-        try {
-          const bytes =
-            typeof s.data === "string"
-              ? await fetch(s.data).then((r) => {
-                  if (!r.ok) throw new Error(`HTTP ${r.status}`);
-                  return r.arrayBuffer();
-                })
-              : await s.data.arrayBuffer();
-          const buffer = await ac.decodeAudioData(bytes);
-          if (!cancelled) setLoaded((n) => n + 1);
-          return { key: s.key, buffer };
-        } catch {
-          if (!cancelled) setFailed((f) => [...f, s.key]);
-          return null;
-        }
-      }),
-    ).then((results) => {
+    const fetched = sources.map(async (s) =>
+      typeof s.data === "string"
+        ? fetch(s.data).then((r) => {
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            return r.arrayBuffer();
+          })
+        : s.data.arrayBuffer(),
+    );
+    // Saved loops play at their own sample rate: resampled, a loop is no longer
+    // a whole number of samples long and its length drifts from the region's.
+    const rate = win.current?.preLooped
+      ? fetched[0].then(wavRate, () => null)
+      : Promise.resolve(null);
+    void rate.then((sampleRate) => {
       if (cancelled) return;
+      ac = sampleRate ? new AudioContext({ sampleRate }) : new AudioContext();
+      ctx.current = ac;
+      const mg = ac.createGain();
+      mg.gain.value = metro.current.volume;
+      mg.connect(ac.destination);
+      metroGain.current = mg;
+      return Promise.all(
+        sources.map(async (s, i) => {
+          try {
+            const buffer = await ac!.decodeAudioData(await fetched[i]);
+            if (!cancelled) setLoaded((n) => n + 1);
+            return { key: s.key, buffer };
+          } catch {
+            if (!cancelled) setFailed((f) => [...f, s.key]);
+            return null;
+          }
+        }),
+      ).then((results) => [ac!, results] as const);
+    }).then((done) => {
+      if (cancelled || !done) return;
+      const [ac, results] = done;
       const ok = results.filter((r): r is { key: string; buffer: AudioBuffer } => r !== null);
       tracks.current = ok.map(({ key, buffer }) => {
         const gain = ac.createGain();
         gain.connect(ac.destination);
-        return { key, buffer, gain };
+        // A tap after the fader, for the mixer's level meters.
+        const meter = ac.createAnalyser();
+        meter.fftSize = 1024;
+        gain.connect(meter);
+        return { key, buffer, gain, meter };
       });
       const raw = ok.map((r) => rawPeaks(r.buffer));
       const top = Math.max(1e-6, ...raw.flat());
       // sqrt keeps quiet material visible without hiding loudness differences.
       setInfo(ok.map((r, i) => ({ key: r.key, peaks: raw[i].map((p) => Math.max(4, Math.sqrt(p / top) * 100)) })));
       // The first source defines the timeline (the stems; an untrimmed original is longer).
-      setDuration(ok[0]?.buffer.duration ?? 0);
+      setDuration(win.current?.duration ?? (ok[0] ? ok[0].buffer.duration + winStart() : 0));
       offset.current = 0;
       setReady(true);
     });
@@ -195,7 +323,7 @@ export function useStemPlayer(sources: PlayerSource[] | null) {
       setReady(false);
       setFailed([]);
       setInfo([]);
-      void ac.close();
+      void ac?.close();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sig]);
@@ -284,6 +412,24 @@ export function useStemPlayer(sources: PlayerSource[] | null) {
     return Math.min(duration, playFrom.current + elapsed);
   }, [duration]);
 
+  // The loop region of each track as its own seamless buffer, rebuilt when the region (or the song) changes.
+  const loopBuffers = useRef(new Map<string, { source: AudioBuffer; region: string; buffer: AudioBuffer }>());
+  const loopBuffer = useCallback((ac: AudioContext, track: Loaded, l: LoopRegion) => {
+    const region = `${l.start}:${l.end}`;
+    const { buffer } = track;
+    const cached = loopBuffers.current.get(track.key);
+    if (cached?.source === buffer && cached.region === region) return cached.buffer;
+    const sr = buffer.sampleRate;
+    const a = Math.max(0, Math.round((l.start - winStart()) * sr));
+    const b = Math.min(buffer.length, Math.max(a + 1, Math.round((l.end - winStart()) * sr)));
+    // A saved sample looped whole is already seamless: play it untouched.
+    if (win.current?.preLooped && a <= 2 && b >= buffer.length - 2) return buffer;
+    const out = ac.createBuffer(buffer.numberOfChannels, b - a, sr);
+    seamlessChannels(channelsOf(buffer), a, b, sr).forEach((ch, c) => out.copyToChannel(ch, c));
+    loopBuffers.current.set(track.key, { source: buffer, region, buffer: out });
+    return out;
+  }, []);
+
   const startAt = useCallback(
     (from: number) => {
       const ac = ctx.current;
@@ -295,18 +441,20 @@ export function useStemPlayer(sources: PlayerSource[] | null) {
       const when = ac.currentTime + 0.05;
       playFrom.current = from;
       playCtx0.current = when;
-      playing.current = tracks.current.map(({ buffer, gain }) => {
+      playing.current = tracks.current.map((track) => {
+        const { buffer, gain } = track;
         const node = ac.createBufferSource();
-        node.buffer = buffer;
         node.connect(gain);
         if (l) {
-          // Native, sample-accurate looping: every stem wraps on the same sample.
+          // Native, sample-accurate looping of a seamless copy of the region:
+          // every stem wraps on the same sample, without a click.
+          node.buffer = loopBuffer(ac, track, l);
           node.loop = true;
-          node.loopStart = l.start;
-          node.loopEnd = l.end;
-          node.start(when, from);
+          node.start(when, from - l.start);
         } else {
-          node.start(when, from, Math.max(0, duration - from));
+          node.buffer = buffer;
+          const at = Math.max(0, from - winStart());
+          node.start(when, at, Math.max(0, buffer.duration - at));
         }
         return node;
       });
@@ -324,7 +472,7 @@ export function useStemPlayer(sources: PlayerSource[] | null) {
         };
       setIsPlaying(true);
     },
-    [duration, resetGrid, scheduleClicks],
+    [resetGrid, scheduleClicks, loopBuffer],
   );
 
   // Click scheduler: every 25 ms, queue the clicks due in the next ~120 ms on
@@ -369,24 +517,61 @@ export function useStemPlayer(sources: PlayerSource[] | null) {
   );
 
   /** Mix the tracks between two positions with the given gains into a WAV, like what you hear. */
-  const exportWav = useCallback((region: LoopRegion, gains: Record<string, number>) => {
+  /**
+   * How smoothly a loop wraps at these gains (see seamRatio in seam.ts).
+   * `downbeats`: the loop's bar lines in seconds, start to end inclusive.
+   */
+  const measureSeam = useCallback((downbeats: number[], beatSeconds: number, gains: Record<string, number>) => {
+    const list = tracks.current.filter((t) => (gains[t.key] ?? 0) > 0);
+    if (!list.length || !tracks.current.length) return null;
+    const sr = tracks.current[0].buffer.sampleRate;
+    const total = tracks.current[0].buffer.length;
+    const shift = Math.round(winStart() * sr);
+    const window = (at: number, n: number) => {
+      const t0 = at - shift;
+      if (t0 < 0 || t0 + n > total) return null;
+      const out = new Float32Array(n);
+      for (const t of list) {
+        const g = (gains[t.key] ?? 0) / t.buffer.numberOfChannels;
+        for (let c = 0; c < t.buffer.numberOfChannels; c++) {
+          const ch = t.buffer.getChannelData(c);
+          for (let i = 0; i < n; i++) out[i] += ch[t0 + i] * g;
+        }
+      }
+      return out;
+    };
+    return seamRatio(window, downbeats.map((s) => Math.round(s * sr)), beatSeconds * sr, sr);
+  }, []);
+
+  /** The loop as a WAV, as it plays: seamless, at these gains. `beats` marks it as a loop for DAWs. */
+  const exportWav = useCallback((region: LoopRegion, gains: Record<string, number>, beats?: number) => {
     const list = tracks.current;
     if (!list.length) return null;
     const sr = list[0].buffer.sampleRate;
-    const a = Math.max(0, Math.round(region.start * sr));
-    const b = Math.min(list[0].buffer.length, Math.round(region.end * sr));
+    const a = Math.max(0, Math.round((region.start - winStart()) * sr));
+    const b = Math.min(list[0].buffer.length, Math.round((region.end - winStart()) * sr));
+    const whole = !!win.current?.preLooped && a <= 2 && b >= list[0].buffer.length - 2;
     const channels = Math.max(...list.map((t) => t.buffer.numberOfChannels));
     const out = Array.from({ length: channels }, () => new Float32Array(Math.max(0, b - a)));
     for (const t of list) {
       const g = gains[t.key] ?? 0;
       if (!g) continue;
+      const loop = whole ? channelsOf(t.buffer).map((ch) => ch.slice(a, b)) : seamlessChannels(channelsOf(t.buffer), a, b, sr);
       for (let c = 0; c < channels; c++) {
-        const src = t.buffer.getChannelData(Math.min(c, t.buffer.numberOfChannels - 1));
+        const src = loop[Math.min(c, loop.length - 1)]; // a mono stem fills every channel
         const dst = out[c];
-        for (let i = 0; i < dst.length; i++) dst[i] += src[a + i] * g;
+        for (let i = 0; i < dst.length; i++) dst[i] += src[i] * g;
       }
     }
-    return encodeWav(out, sr);
+    // The stems you kept can add up past full scale: bring a clipping mix down
+    // to -1 dBFS rather than flatten its peaks (which would crackle every lap).
+    let peak = 0;
+    for (const ch of out) for (let i = 0; i < ch.length; i++) peak = Math.max(peak, Math.abs(ch[i]));
+    if (peak > 1) {
+      const g = 10 ** (-1 / 20) / peak;
+      for (const ch of out) for (let i = 0; i < ch.length; i++) ch[i] *= g;
+    }
+    return encodeWav(out, sr, beats);
   }, []);
 
   const seek = useCallback(
@@ -397,6 +582,22 @@ export function useStemPlayer(sources: PlayerSource[] | null) {
     },
     [startAt, duration],
   );
+
+  /** What each track is playing right now, after its fader: RMS level 0–1 per key. Cheap; call every frame. */
+  const meterData = useRef<Float32Array<ArrayBuffer> | null>(null);
+  const levels = useCallback(() => {
+    const out: Record<string, number> = {};
+    for (const t of tracks.current) {
+      if (!meterData.current || meterData.current.length !== t.meter.fftSize)
+        meterData.current = new Float32Array(t.meter.fftSize);
+      const d = meterData.current;
+      t.meter.getFloatTimeDomainData(d);
+      let sum = 0;
+      for (let i = 0; i < d.length; i++) sum += d[i] * d[i];
+      out[t.key] = Math.sqrt(sum / d.length);
+    }
+    return out;
+  }, []);
 
   /** Linear gain 0–1 per track key; changes ramp over ~20 ms to avoid clicks. */
   const setGains = useCallback((gains: Record<string, number>) => {
@@ -418,8 +619,10 @@ export function useStemPlayer(sources: PlayerSource[] | null) {
     pause,
     seek,
     setGains,
+    levels,
     setLoop,
     exportWav,
+    measureSeam,
     setMetronome,
   };
 }

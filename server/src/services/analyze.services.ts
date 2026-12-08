@@ -75,6 +75,8 @@ export async function startJob(opts: {
   genre: Genre
   clipSeconds: number | null
   device: string
+  /** Called once when the job ends: true if it finished with a result. */
+  onEnd?: (ok: boolean) => void
 }): Promise<Job> {
   const id = randomUUID()
   acquireHeavyJob(id) // throws HeavyJobBusyError if a separation or analysis is running
@@ -146,10 +148,17 @@ export async function startJob(opts: {
     lines.forEach(handleLine)
   })
   proc.stderr.on('data', (d) => (stderr += d))
+  let ended = false
+  const end = () => {
+    if (ended) return
+    ended = true
+    opts.onEnd?.(job.status === 'done')
+  }
   proc.on('error', (err) => {
     releaseHeavyJob(id)
     job.status = 'error'
     job.error = { type: 'SpawnError', message: `Could not start ${PYTHON}: ${err.message}` }
+    end()
   })
   proc.on('close', () => {
     releaseHeavyJob(id)
@@ -167,6 +176,7 @@ export async function startJob(opts: {
         message: stderr.trim().split('\n').slice(-5).join('\n') || 'analyze.py exited without a result',
       }
     }
+    end()
   })
 
   return job

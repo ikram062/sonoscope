@@ -1,8 +1,23 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Link, Navigate, NavLink, Route, Routes, useNavigate } from "react-router-dom";
+import { Link, Navigate, NavLink, Route, Routes, useNavigate, useSearchParams } from "react-router-dom";
 import { AnimatePresence, motion } from "motion/react";
 import Tooltip from "@mui/material/Tooltip";
-import { ArrowUpRight, AudioLines, FileAudio, LogOut, Plus, Search, SearchX, SlidersHorizontal, Trash2, UserRound } from "lucide-react";
+import {
+  ArrowUpRight,
+  AudioLines,
+  Check,
+  CreditCard,
+  FileAudio,
+  LoaderCircle,
+  LogOut,
+  Minus,
+  Plus,
+  Search,
+  SearchX,
+  SlidersHorizontal,
+  Trash2,
+  UserRound,
+} from "lucide-react";
 import { Avatar } from "../../components/auth";
 import { useAccount, useAuth } from "../../lib/auth-context";
 import { Footer } from "../../components/shell";
@@ -11,6 +26,20 @@ import { defaultPreferences, usePreferences } from "../../lib/preferences";
 import { btn } from "../../lib/styles";
 import { alpha, fakeLibrary, formatTime, genreColor, genres } from "../../lib/sonoscope";
 import { fadeUp, stagger } from "../../lib/motion";
+import { PlanTag } from "../../components/plans";
+import { PLAN_STYLE, planLines } from "../../lib/plans";
+import {
+  PLAN_NAME,
+  changePlan,
+  confirmCheckout,
+  formatPrice,
+  loadPlans,
+  openPortal,
+  remaining,
+  useBilling,
+  type Meter,
+  type Plan,
+} from "../../lib/billing-api";
 
 /* ---------- data ---------- */
 
@@ -191,7 +220,7 @@ function MySounds() {
           <div className="mt-2.5 h-1 overflow-hidden rounded-full bg-white/[.07]">
             <div className="h-full rounded-full bg-mint" style={{ width: `${Math.max(1, (used / STORAGE_MB) * 100)}%` }} />
           </div>
-          <p className="mt-1.5 text-xs text-paper/40">of {STORAGE_MB / 1024} GB on the free plan</p>
+          <p className="mt-1.5 text-xs text-paper/40">of {STORAGE_MB / 1024} GB</p>
         </Stat>
       </div>
 
@@ -248,6 +277,208 @@ function MySounds() {
           </div>
         )}
       </div>
+      <Toast message={toast} />
+    </>
+  );
+}
+
+/* ---------- Plan & billing ---------- */
+
+const longDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: "long", day: "numeric" });
+
+function UsageMeter({ label, meter, color, noun }: { label: string; meter: Meter; color: string; noun: string }) {
+  const left = remaining(meter);
+  const full = left === 0;
+  return (
+    <div className="px-5 py-4 sm:border-l sm:first:border-l-0 max-sm:[&:not(:first-child)]:border-t">
+      <div className="flex items-baseline justify-between gap-3">
+        <p className="label-mono">{label}</p>
+        <p className={`text-xs ${full ? "text-danger" : "text-paper/45"}`}>
+          {left === null ? "Unlimited" : full ? "None left" : `${left} left`}
+        </p>
+      </div>
+      <p className="mt-2 text-2xl font-medium tracking-[-.03em]">
+        {meter.used}
+        {meter.limit !== null && <span className="text-base text-paper/35"> / {meter.limit}</span>}
+      </p>
+      {meter.limit !== null ? (
+        <div className="mt-2.5 h-1 overflow-hidden rounded-full bg-white/[.07]">
+          <motion.div
+            initial={{ width: 0 }}
+            animate={{ width: `${Math.max(meter.used ? 2 : 0, Math.min(100, (meter.used / meter.limit) * 100))}%` }}
+            transition={{ duration: 0.6, ease: [0.16, 1, 0.3, 1] }}
+            className="h-full rounded-full"
+            style={{ background: full ? "var(--color-danger)" : color }}
+          />
+        </div>
+      ) : (
+        <p className="mt-2 text-xs text-paper/40">No limit on {noun}</p>
+      )}
+    </div>
+  );
+}
+
+function PlanSection() {
+  const { billing, loading, error, refresh } = useBilling();
+  const [plans, setPlans] = useState<Plan[] | null>(null);
+  const [toast, setToast] = useToast();
+  const [busy, setBusy] = useState(false);
+  const [params, setParams] = useSearchParams();
+  const checkout = params.get("checkout");
+
+  useEffect(() => {
+    loadPlans()
+      .then((c) => setPlans(c.plans))
+      .catch(() => setPlans(null));
+  }, []);
+
+  // Back from Stripe Checkout: apply the new plan now rather than waiting for the webhook.
+  useEffect(() => {
+    if (!checkout?.startsWith("cs_")) return;
+    setParams((p) => {
+      p.delete("checkout");
+      return p;
+    }, { replace: true });
+    confirmCheckout(checkout)
+      .then(() => refresh())
+      .then(() => setToast("Thanks! Your new plan is ready."))
+      .catch((e: Error) => setToast(e.message));
+  }, [checkout, setParams, setToast, refresh]);
+
+  const info = billing && plans?.find((p) => p.id === billing.plan);
+  const style = PLAN_STYLE[billing?.plan ?? "FREE"];
+  const Icon = style.icon;
+
+  const act = (fn: () => Promise<unknown>, done?: string) => {
+    setBusy(true);
+    fn()
+      .then(() => done && setToast(done))
+      .catch((e: Error) => setToast(e.message))
+      .finally(() => setBusy(false));
+  };
+
+  let status: ReactNode = null;
+  if (billing) {
+    const ends = billing.renewsAt ? longDate(billing.renewsAt) : null;
+    if (billing.plan === "FREE") status = "Free forever. Upgrade whenever you need more.";
+    else if (billing.mode === "test") status = "Test mode: no payment was taken for this plan.";
+    else if (billing.status === "past_due")
+      status = (
+        <span className="text-peach">Your last payment didn't go through. Update your card to keep {PLAN_NAME[billing.plan]}.</span>
+      );
+    else if (billing.cancelling) status = `Ends on ${ends}. Then you move to Free; your loops stay.`;
+    else if (ends && info) status = `Renews on ${ends} for ${formatPrice(info.price)}.`;
+  }
+
+  return (
+    <>
+      <SectionTitle
+        title="Plan & billing"
+        body="Your plan, what you've used this month, and your billing."
+        action={
+          <Link to="/pricing" className={`${btn.secondary} h-9 px-3.5`}>
+            Compare plans
+          </Link>
+        }
+      />
+
+      {!billing ? (
+        <div className="glass rounded-2xl px-6 py-10 text-sm text-paper/50">
+          {loading || !error ? "Loading your plan…" : `Couldn't load your plan: ${error}`}
+        </div>
+      ) : (
+        <div className="space-y-6">
+          <div
+            className="glass relative overflow-hidden rounded-2xl p-6 sm:p-7"
+            style={{ boxShadow: `inset 0 1px 0 0 ${style.color}40` }}
+          >
+            <div
+              aria-hidden
+              className="pointer-events-none absolute -right-20 -top-28 size-72 rounded-full opacity-[.13] blur-3xl"
+              style={{ background: style.color }}
+            />
+            <div className="relative flex flex-wrap items-center justify-between gap-6">
+              <div className="flex items-center gap-4">
+                <span
+                  className="grid size-12 place-items-center rounded-xl"
+                  style={{ background: `${style.color}1f`, color: style.color }}
+                >
+                  <Icon size={22} />
+                </span>
+                <div>
+                  <p className="flex items-baseline gap-2.5">
+                    <span className="text-2xl font-medium tracking-[-.03em]">{PLAN_NAME[billing.plan]}</span>
+                    {info && info.price > 0 && (
+                      <span className="text-sm text-paper/45">{formatPrice(info.price)} / month</span>
+                    )}
+                  </p>
+                  <p className="mt-1 text-sm text-paper/55">{status}</p>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {billing.cancelling && billing.plan !== "FREE" && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => act(() => changePlan(billing.plan), `You're keeping ${PLAN_NAME[billing.plan]}.`)}
+                    className={`${btn.primary} h-10`}
+                  >
+                    {busy && <LoaderCircle size={15} className="animate-spin" />}
+                    Keep {PLAN_NAME[billing.plan]}
+                  </button>
+                )}
+                {billing.canManage && (
+                  <button type="button" disabled={busy} onClick={() => act(openPortal)} className={`${btn.secondary} h-10`}>
+                    <CreditCard size={15} /> Manage billing
+                  </button>
+                )}
+                {billing.plan === "FREE" ? (
+                  <Link to="/pricing" className={`${btn.primary} h-10`}>
+                    See plans
+                  </Link>
+                ) : (
+                  !billing.cancelling && (
+                    <Link to="/pricing" className={`${btn.ghost} h-10`}>
+                      Change plan
+                    </Link>
+                  )
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <p className="label-mono mb-3">This month</p>
+            <div className="glass grid overflow-hidden rounded-xl sm:grid-cols-3">
+              <UsageMeter label="Sample finds" meter={billing.usage.analyses} color={style.color} noun="sample finds" />
+              <UsageMeter label="Stem separations" meter={billing.usage.separations} color={style.color} noun="separations" />
+              <UsageMeter label="Saved loops" meter={billing.usage.savedLoops} color={style.color} noun="your library" />
+            </div>
+            <p className="mt-2.5 text-xs text-paper/40">
+              Sample finds and separations come back on {longDate(billing.resetsAt)}. Saved loops count what's in your
+              library now.
+            </p>
+          </div>
+
+          {info && (
+            <div>
+              <p className="label-mono mb-3">Included</p>
+              <ul className="glass grid gap-x-8 gap-y-3 rounded-2xl px-5 py-5 text-sm sm:grid-cols-2">
+                {planLines(info).map(({ text, included }) => (
+                  <li key={text} className={`flex gap-3 ${included ? "text-paper/80" : "text-paper/30"}`}>
+                    {included ? (
+                      <Check size={15} className="mt-[3px] shrink-0" style={{ color: style.color }} />
+                    ) : (
+                      <Minus size={15} className="mt-[3px] shrink-0" />
+                    )}
+                    {text}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
       <Toast message={toast} />
     </>
   );
@@ -411,11 +642,13 @@ function Profile() {
 
 const sections = [
   { to: "sounds", label: "My sounds", short: "Sounds", icon: AudioLines },
+  { to: "plan", label: "Plan & billing", short: "Plan", icon: CreditCard },
   { to: "preferences", label: "Preferences", short: "Preferences", icon: SlidersHorizontal },
   { to: "profile", label: "Profile", short: "Profile", icon: UserRound },
 ];
 
 function HeaderLayout({ avatar, title, meta }: { avatar: ReactNode; title: ReactNode; meta: ReactNode }) {
+  const plan = useBilling().billing?.plan;
   return (
     <motion.div variants={stagger(0.06)} className="flex flex-wrap items-center gap-5">
       <motion.div variants={fadeUp}>{avatar}</motion.div>
@@ -424,7 +657,11 @@ function HeaderLayout({ avatar, title, meta }: { avatar: ReactNode; title: React
         <h1 className="mt-2 truncate text-3xl font-medium tracking-[-.035em] sm:text-4xl">{title}</h1>
         <p className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-paper/50">
           {meta}
-          <span className="rounded-md border border-white/[.1] px-2 py-0.5 text-xs text-paper/65">Free plan</span>
+          {plan && (
+            <Link to="/account/plan" aria-label={`${PLAN_NAME[plan]} plan`}>
+              <PlanTag plan={plan} />
+            </Link>
+          )}
         </p>
       </motion.div>
     </motion.div>
@@ -484,6 +721,7 @@ export default function AccountPage() {
             <Routes>
               <Route index element={<Navigate to="sounds" replace />} />
               <Route path="sounds" element={<MySounds />} />
+              <Route path="plan" element={<PlanSection />} />
               <Route path="preferences" element={<Preferences />} />
               <Route path="profile" element={<Profile />} />
               <Route path="*" element={<Navigate to="sounds" replace />} />

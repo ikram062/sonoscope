@@ -34,6 +34,10 @@ type WaveformProps = {
   label?: string;
   onChange?: (start: number, end: number) => void;
   onSeek?: (pct: number) => void;
+  /** The song's bar lines, as percentages: drawn as a grid, numbered inside the loop. */
+  barLines?: number[];
+  /** 0–1, peaks on each downbeat while playing: the loop region breathes with the music. */
+  pulse?: MotionValue<number>;
 };
 
 /** Normalises a number | MotionValue playhead into one MotionValue. */
@@ -79,6 +83,8 @@ export function Waveform({
   label,
   onChange,
   onSeek,
+  barLines,
+  pulse,
 }: WaveformProps) {
   const track = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState<"start" | "end" | null>(null);
@@ -96,6 +102,9 @@ export function Waveform({
     (v) => `inset(-20% ${100 - Math.max(start, Math.min(v, end))}% -20% 0)`,
   );
   const timecode = useTransform(head, (v) => formatTime((v / 100) * duration));
+  const still = useMotionValue(0);
+  const glow = useTransform(pulse ?? still, (v) => Math.max(0, Math.min(1, v)));
+  const inLoop = (barLines ?? []).filter((x) => x >= start - 0.01 && x < end - 0.01);
 
   const regionFill = isSpectrum
     ? "linear-gradient(90deg, rgba(142,240,201,.10), rgba(159,180,255,.08), rgba(230,168,255,.08), rgba(255,194,154,.10))"
@@ -204,6 +213,31 @@ export function Waveform({
           </div>
         )}
 
+        {/* The song's bar lines. Brighter inside the loop, and while dragging (where edges snap). */}
+        {!compact && barLines && barLines.length > 1 && (
+          <div aria-hidden className="pointer-events-none absolute inset-y-[-10px] inset-x-0">
+            {barLines.map((x, i) => {
+              const inside = x >= start - 0.01 && x <= end + 0.01;
+              return (
+                <span
+                  key={i}
+                  className="absolute inset-y-0 w-px transition-colors duration-300"
+                  style={{
+                    left: `${x}%`,
+                    background: inside
+                      ? "rgba(244,241,234,.16)"
+                      : dragging
+                        ? "rgba(244,241,234,.13)"
+                        : i % 4 === 0
+                          ? "rgba(244,241,234,.06)"
+                          : "rgba(244,241,234,.03)",
+                  }}
+                />
+              );
+            })}
+          </div>
+        )}
+
         {/* Loop region: a tinted window over the selected bars. */}
         <motion.div
           className={`absolute ${compact ? "inset-y-[-4px] rounded-lg" : "inset-y-[-10px] rounded-xl"}`}
@@ -211,7 +245,36 @@ export function Waveform({
           animate={{ left: `${start}%`, width: `${end - start}%` }}
           transition={regionTransition}
           style={{ background: regionFill, boxShadow: `inset 0 0 0 1px ${edge}` }}
-        />
+        >
+          {/* Breathes on each downbeat. */}
+          {pulse && (
+            <motion.span
+              aria-hidden
+              className="absolute inset-0 rounded-[inherit]"
+              style={{
+                opacity: glow,
+                background: "radial-gradient(120% 90% at 50% 50%, rgba(244,241,234,.10), transparent 70%)",
+                boxShadow: `inset 0 0 0 1px ${isSpectrum ? "rgba(255,255,255,.35)" : alpha(color, 0.7)}`,
+              }}
+            />
+          )}
+          {/* Bar numbers along the bottom, like a DAW ruler: every bar, or every 4th in long loops. */}
+          {!compact && inLoop.length > 1 && (
+            <span aria-hidden className="absolute inset-x-0 bottom-1.5 font-mono text-[9px] leading-none text-paper/45">
+              {inLoop.map((x, i) =>
+                inLoop.length <= 8 || i % 4 === 0 ? (
+                  <span
+                    key={x}
+                    className="absolute pl-1"
+                    style={{ left: `${((x - start) / Math.max(0.01, end - start)) * 100}%` }}
+                  >
+                    {i + 1}
+                  </span>
+                ) : null,
+              )}
+            </span>
+          )}
+        </motion.div>
 
         {/* One wipe-in for the whole waveform instead of a per-bar animation. */}
         <motion.div

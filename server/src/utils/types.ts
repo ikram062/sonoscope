@@ -1,13 +1,11 @@
 import { User } from "@prisma/client";
+import type { BillingUser } from "../services/billing.services";
 
 declare global {
   namespace Express {
     interface Request {
-      user?: {
-        id: string;
-        username: string;
-        email: string;
-      };
+      /** The signed-in user, with what billing needs (requireAuth). */
+      user?: BillingUser;
     }
   }
 }

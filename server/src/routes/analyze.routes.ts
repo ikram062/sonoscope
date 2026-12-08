@@ -12,17 +12,20 @@ import {
   startJob,
 } from '../services/analyze.services.js'
 import { HeavyJobBusyError } from '../services/heavy-job.js'
+import { requireAuth } from '../middlewares/requireAuth.middleware'
+import { PlanError, assertAllowance, assertFeature, recordUsage, sendPlanError } from '../services/billing.services.js'
 
 // POST   /api/analyze?genre=HIP_HOP&clip=30&device=auto   body: raw audio bytes, header X-Filename
+//        (signed in; counts against the plan's monthly sample finds when it finishes)
 // GET    /api/analyze/:id                                  job status + stage (poll until status !== "running")
-// POST   /api/analyze/:id/rescore?genre=RNB                re-pick the loop for another genre (seconds)
+// POST   /api/analyze/:id/rescore?genre=RNB                re-pick the loop for another genre (seconds; paid plans)
 // GET    /api/analyze/:id/:file.wav                        loop, mix, <stem> or loop_<stem>
 // DELETE /api/analyze/:id                                  cancel/remove the job and its files
 
 const router = Router()
 const DEVICES = new Set(['auto', 'cpu', 'cuda', 'mps'])
 
-router.post('/', express.raw({ type: () => true, limit: '100mb' }), async (req, res) => {
+router.post('/', requireAuth, express.raw({ type: () => true, limit: '100mb' }), async (req, res) => {
   if (!isPythonReady()) {
     res.status(503).json({
       error: { type: 'NotInstalled', message: 'Analyzer not installed. See stems/README.md (create stems/.venv).' },
@@ -50,10 +53,20 @@ router.post('/', express.raw({ type: () => true, limit: '100mb' }), async (req, 
     return
   }
 
+  const user = req.user!
   try {
-    const job = await startJob({ data: req.body, fileName, genre, clipSeconds: clip, device })
+    await assertAllowance(user, 'ANALYSIS')
+    const job = await startJob({
+      data: req.body,
+      fileName,
+      genre,
+      clipSeconds: clip,
+      device,
+      onEnd: (ok) => ok && recordUsage(user.id, 'ANALYSIS'),
+    })
     res.status(202).json(describeJob(job))
   } catch (err) {
+    if (err instanceof PlanError) return sendPlanError(res, err)
     if (err instanceof HeavyJobBusyError) {
       res.status(409).json({ error: { type: 'Busy', message: err.message } })
       return
@@ -62,14 +75,20 @@ router.post('/', express.raw({ type: () => true, limit: '100mb' }), async (req, 
   }
 })
 
-router.post('/:id/rescore', async (req, res) => {
+router.post('/:id/rescore', requireAuth, async (req, res) => {
+  try {
+    await assertFeature(req.user!, 'rescore', 'Re-picking the loop for another genre')
+  } catch (err) {
+    if (err instanceof PlanError) return sendPlanError(res, err)
+    throw err
+  }
   const genre = normalizeGenre(String(req.query.genre ?? ''))
   if (!genre) {
     res.status(400).json({ error: { type: 'BadRequest', message: `genre must be one of ${GENRES.join(', ')}` } })
     return
   }
   try {
-    res.json(describeJob(await rescoreJob(req.params.id, genre)))
+    res.json(describeJob(await rescoreJob(String(req.params.id), genre)))
   } catch (err) {
     if (err instanceof RescoreError) {
       const status = err.type === 'NotFound' ? 404 : err.type === 'Busy' || err.type === 'NotReady' ? 409 : 500

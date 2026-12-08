@@ -26,6 +26,10 @@
 #                      Brings google-auth, cryptography, pyasn1(-modules), tenacity,
 #                      websockets and distro; it talks HTTP through httpx2, which
 #                      anthropic already pulls in.
+#   transformers==4.57.6 genre detection (genre.py): MTG's MAEST model, loaded
+#                      from safetensors only (torch 2.5.1 can't safely load
+#                      pickled weights). Brings tokenizers, safetensors,
+#                      huggingface_hub (+ hf-xet) and regex. 4.x supports torch 2.5.
 #
 # For a CUDA machine, install the matching CUDA build of torch 2.5.1 first, e.g.
 #   pip install torch==2.5.1 torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cu121
@@ -50,8 +54,10 @@ fsspec==2026.9.0
 google-auth==2.63.3
 google-genai==3.7.0
 h11==0.16.0
+hf-xet==1.8.0
 httpcore2==2.17.1
 httpx2==2.17.1
+huggingface_hub==0.36.2
 idna==3.20
 iniconfig==2.3.1
 Jinja2==3.1.6
@@ -84,8 +90,10 @@ pydantic_core==2.50.5
 Pygments==2.21.0
 pytest==9.1.1
 PyYAML==6.0.3
+regex==2026.12.6
 requests==2.34.2
 retrying==1.4.2
+safetensors==0.8.0
 scikit-learn==1.9.1
 scipy==1.18.1
 setuptools==84.0.0
@@ -96,9 +104,11 @@ submitit==1.5.4
 sympy==1.13.1
 tenacity==9.1.4
 threadpoolctl==3.8.0
+tokenizers==0.22.2
 torch==2.5.1
 torchaudio==2.5.1
 tqdm==4.70.1
+transformers==4.57.6
 treetable==0.2.6
 truststore==0.10.5
 typing-inspection==0.4.5

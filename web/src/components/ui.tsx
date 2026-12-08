@@ -1,6 +1,6 @@
 import { type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, motion, useTransform, type MotionValue } from "motion/react";
 import NumberFlow, { type Format } from "@number-flow/react";
 import { Check, Drum, Guitar, Mic2, Music2, Pause, Piano, Play } from "lucide-react";
 
@@ -35,6 +35,29 @@ export function IconFor({ stem, size = 16 }: { stem: string; size?: number }) {
   return <Icon size={size} />;
 }
 
+/**
+ * A musical key ("D♭ major") in the serif italic. Instrument Serif has no
+ * ♭/♯ glyphs, so the fallback font set them loose and low; draw the
+ * accidental ourselves, raised and tucked against the note.
+ */
+export function KeyName({ value, className = "" }: { value: string; className?: string }) {
+  const m = /^([A-G])([♭♯b#]?)\s*(.*)$/.exec(value.trim());
+  if (!m) return <span className={`font-serif font-normal italic ${className}`}>{value}</span>;
+  const [, note, acc, rest] = m;
+  const sign = acc === "b" ? "♭" : acc === "#" ? "♯" : acc;
+  return (
+    <span className={`font-serif font-normal italic whitespace-nowrap ${className}`}>
+      {note}
+      {sign && (
+        <span className="relative -top-[.3em] ml-[.04em] mr-[.14em] font-sans text-[.7em] font-light not-italic">
+          {sign}
+        </span>
+      )}
+      {rest && <> {rest}</>}
+    </span>
+  );
+}
+
 /* ---------- Numbers ---------- */
 
 /** Rolling-digit number (NumberFlow) in the mono face. */
@@ -64,6 +87,20 @@ export function Num({
 }
 
 /* ---------- Playback ---------- */
+
+/**
+ * A channel's live level (0-1) as a thin bar under its fader. Put it inside a
+ * relative wrapper around the slider.
+ */
+export function Meter({ level, color }: { level: MotionValue<number>; color: string }) {
+  const scaleX = useTransform(level, (v) => v);
+  const opacity = useTransform(level, (v) => 0.25 + 0.75 * v);
+  return (
+    <span aria-hidden className="pointer-events-none absolute inset-x-0 top-[calc(50%+6px)] h-[2px] overflow-hidden rounded-full">
+      <motion.span className="block h-full origin-left rounded-full" style={{ scaleX, opacity, background: color }} />
+    </span>
+  );
+}
 
 /** Small animated equaliser used for "playing" / "listening" indicators. */
 export function EqBars({

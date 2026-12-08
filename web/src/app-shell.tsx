@@ -12,6 +12,7 @@ import LibraryPage from "./pages/library/library";
 import { SignInPage, SignUpPage } from "./pages/auth/auth";
 import AccountPage from "./pages/account/account";
 import StemsPage from "./pages/stems/stems";
+import PricingPage from "./pages/pricing/pricing";
 import { usePreferences } from "./lib/preferences";
 
 /** One animation key per page: the result page and its editor, and each auth flow's steps, share one. */
@@ -34,10 +35,12 @@ function AnimatedRoutes() {
           <Route path="/" element={<HomePage />} />
           <Route path="/sign-in" element={<SignInPage />} />
           <Route path="/sign-up" element={<SignUpPage />} />
+          <Route path="/pricing" element={<PricingPage />} />
           <Route path="/upload" element={guard(<UploadPage />)} />
           <Route path="/processing" element={guard(<ProcessingPage />)} />
           <Route path="/stems" element={guard(<StemsPage />)} />
           <Route path="/library" element={guard(<LibraryPage />)} />
+          <Route path="/library/:id/*" element={guard(<ResultPage />)} />
           <Route path="/account/*" element={guard(<AccountPage />)} />
           <Route path="/result/:id/*" element={guard(<ResultPage />)} />
           <Route path="*" element={<HomePage />} />
