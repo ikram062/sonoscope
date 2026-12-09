@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion, useAnimate, useAnimationFrame, useMotionValue } from "motion/react";
 import Tooltip from "@mui/material/Tooltip";
 import {
@@ -29,6 +29,8 @@ import { detectGenre, genreExcerpts, type GenreGuess } from "../../lib/song-api"
 import { remaining, useBilling } from "../../lib/billing-api";
 import { useAuth } from "../../lib/auth-context";
 import { trialUsed } from "../../lib/trial";
+import { SongSearch } from "../../components/song-search";
+import type { SongHit } from "../../lib/lyrics-api";
 import { track } from "../../lib/analytics";
 
 const genreMeta: Record<string, { hint: string; icon: typeof Drum }> = {
@@ -200,7 +202,12 @@ function LoadingWave() {
 export default function UploadPage() {
   const navigate = useNavigate();
   const { prefs } = usePreferences();
-  const [genre, setGenre] = useState(prefs.defaultGenre);
+  // A song chosen on the Song Search page arrives picked, with its genre selected.
+  const fromSearch = (useLocation().state as { song?: SongHit } | null)?.song ?? null;
+  const searchGenre = fromSearch?.appGenre ? GENRE_LABEL[fromSearch.appGenre] : null;
+  const [genre, setGenre] = useState(() =>
+    searchGenre && genres.includes(searchGenre) ? searchGenre : prefs.defaultGenre,
+  );
   const [file, setFile] = useState<File | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [drag, setDrag] = useState(false);
@@ -316,7 +323,16 @@ export default function UploadPage() {
   const analyze = () => {
     if (!file) return;
     audio.current?.pause();
-    navigate("/processing", { state: { genre, fileName: file.name, duration, bars, file } });
+    navigate("/processing", {
+      state: {
+        genre,
+        fileName: file.name,
+        duration,
+        bars,
+        file,
+        ...(pickedSong ? { songQuery: `${pickedSong.artist} - ${pickedSong.title}` } : {}),
+      },
+    });
   };
 
   // This month's sample finds: a count by the button, and the plans when none are left.
@@ -330,6 +346,14 @@ export default function UploadPage() {
   const visitor = useAuth().status === "signed-out";
   const [trialDone] = useState(trialUsed);
   const needsAccount = visitor && trialDone;
+
+  // A song picked in the search: its page shows above, and its genre is preselected.
+  const [pickedSong, setPickedSong] = useState<SongHit | null>(fromSearch);
+  const pickSong = (s: SongHit | null) => {
+    setPickedSong(s);
+    const label = s?.appGenre ? GENRE_LABEL[s.appGenre] : null;
+    if (label && genres.includes(label)) setGenre(label);
+  };
 
   const ready = !!file && !decoding;
   const heard = detect?.status === "done" && detect.result.genre ? GENRE_LABEL[detect.result.genre] : null;
@@ -368,6 +392,10 @@ export default function UploadPage() {
               )}
             </motion.p>
           )}
+        </motion.div>
+
+        <motion.div variants={fadeUp} className={`mt-9 ${pickedSong ? "" : "max-w-2xl"}`}>
+          <SongSearch picked={pickedSong} onPick={pickSong} />
         </motion.div>
 
         <div className="mt-12 grid gap-10 lg:grid-cols-[minmax(0,1fr)_340px] lg:gap-12">

@@ -10,13 +10,15 @@ metre) and key profiles, on the whole mix with drums taken out of the chroma
 by harmonic/percussive separation.
 
 Prints {"bpm", "clarity", "half", "double", "key", "camelot", "keyConfidence",
-"altKey", "seconds"}.
+"altKey", "altCamelot", "seconds"}. Reads WAV itself and anything else (the song page
+sends the catalogue's AAC previews) through ffmpeg.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 import time
 
@@ -57,11 +59,28 @@ def _refine(oenv: np.ndarray, bpm: float) -> float:
     return float(round(fine)) if abs(fine - round(fine)) <= 0.25 else fine
 
 
+def _load(path: str) -> np.ndarray:
+    """Mono at SR, at most MAX_SECONDS. WAV directly; anything else (the catalogue's
+    AAC previews on the song page) through ffmpeg."""
+    import librosa
+
+    try:
+        y, _ = librosa.load(path, sr=SR, mono=True, duration=MAX_SECONDS)
+        return y
+    except Exception:
+        out = subprocess.run(
+            ["ffmpeg", "-loglevel", "error", "-i", path, "-t", str(MAX_SECONDS),
+             "-ac", "1", "-ar", str(SR), "-f", "f32le", "-"],
+            capture_output=True, check=True, timeout=60,
+        ).stdout
+        return np.frombuffer(out, dtype=np.float32).copy()
+
+
 def detect(path: str) -> dict:
     import librosa
 
     t0 = time.time()
-    y, _ = librosa.load(path, sr=SR, mono=True, duration=MAX_SECONDS)
+    y = _load(path)
     if len(y) < SR * 5:
         raise ValueError("Send at least 5 seconds of audio")
     if float(np.max(np.abs(y))) < 1e-4:
@@ -76,14 +95,14 @@ def detect(path: str) -> dict:
     chroma = librosa.feature.chroma_cqt(y=harmonic, sr=SR, hop_length=HOP)
     profile = chroma.sum(axis=1)
     if profile.max() <= 0:
-        key = alt = cam = None
+        key = alt = cam = alt_cam = None
         confidence = 0.0
     else:
         ranked = sorted(_profile_scores(profile).items(), key=lambda kv: -kv[1])
         (tonic, mode), best = ranked[0]
         (alt_tonic, alt_mode), second = ranked[1]
         key, cam = _key_name(tonic, mode), camelot(tonic, mode)
-        alt = _key_name(alt_tonic, alt_mode)
+        alt, alt_cam = _key_name(alt_tonic, alt_mode), camelot(alt_tonic, alt_mode)
         # How far the winner stands above the runner-up, and how well it fits at all.
         confidence = float(np.clip((best - second) / 0.15, 0.0, 1.0) * np.clip(best / 0.6, 0.0, 1.0))
 
@@ -96,6 +115,7 @@ def detect(path: str) -> dict:
         "camelot": cam,
         "keyConfidence": round(confidence, 2),
         "altKey": alt,
+        "altCamelot": alt_cam,
         "seconds": round(time.time() - t0, 2),
     }
 

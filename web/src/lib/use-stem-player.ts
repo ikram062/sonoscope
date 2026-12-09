@@ -606,8 +606,12 @@ export function useStemPlayer(sources: PlayerSource[] | null, window?: PlayerWin
     for (const t of tracks.current) t.gain.gain.setTargetAtTime(gains[t.key] ?? 0, ac.currentTime, 0.02);
   }, []);
 
+  /** A track's decoded audio (e.g. "vocals"), once loaded; null before. */
+  const bufferOf = useCallback((key: string) => tracks.current.find((t) => t.key === key)?.buffer ?? null, []);
+
   return {
     total: sources?.length ?? 0,
+    bufferOf,
     loaded,
     ready,
     failed,

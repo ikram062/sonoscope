@@ -28,7 +28,11 @@ export type AnalyticsEvent =
   | "signed_in"
   | "plan_change_started"
   | "stems_started"
-  | "bpm_key_used";
+  | "bpm_key_used"
+  | "song_picked"
+  | "song_preview_played"
+  | "lyrics_shown"
+  | "open_in_spotify";
 
 type Props = Record<string, string | number | boolean | null | undefined>;
 
