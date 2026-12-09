@@ -64,6 +64,8 @@ import {
   downbeatsOf,
   getAnalysis,
   rescoreAnalysis,
+  DEMO_ID,
+  DEMO_SONG,
   scaleGrid,
   type AnalyzeJob,
   type Factor,
@@ -801,6 +803,8 @@ export default function ResultPage() {
   const libIndex = saved ? fakeLibrary.indexOf(saved) : 0;
   // Demo loops (library + "sonoscope-demo") are simulated; anything else is a real analysis job.
   const live = !saved && id !== "sonoscope-demo";
+  // The upload page's demo song: a real analysis, served as static files.
+  const demo = id === DEMO_ID;
 
   const [job, setJob] = useState<AnalyzeJob | null>(null);
   const [stored, setStored] = useState<SavedLoop | null>(null);
@@ -1193,7 +1197,9 @@ export default function ResultPage() {
           storedSong?.locked && plan?.features.songStory
           ? `${storedSong.artist} - ${storedSong.title}`
           : null
-      : (state.songQuery ?? job?.fileName ?? null);
+      : demo
+        ? null // the demo song isn't in the catalogue: nothing to look up
+        : (state.songQuery ?? job?.fileName ?? null);
   const songQ = songQuery ?? autoQuery;
   useEffect(() => {
     if (!songQ) return;
@@ -1240,6 +1246,7 @@ export default function ResultPage() {
   const rescore = (g: string) => {
     if (!live) return setGenre(g);
     if (rescoring || g === genre) return;
+    if (demo) return setToast("Re-picking needs your own track: upload one to try it");
     if (!canRescore) return setRescoreLocked(true);
     setRescoring(true);
     rescoreAnalysis(id, g)
@@ -1477,7 +1484,9 @@ export default function ResultPage() {
                       ? "Loop editor"
                       : libraryId
                         ? `In your library${stored ? ` · saved ${ago(stored.createdAt)}` : ""}`
-                        : "Analysis complete"}
+                        : demo
+                          ? "Demo analysis"
+                          : "Analysis complete"}
                   </Eyebrow>
                 </motion.div>
               </AnimatePresence>
@@ -1513,6 +1522,14 @@ export default function ResultPage() {
               </span>
               {showSeam && <SeamBadge ratio={seamNow} />}
             </motion.div>
+            {demo && !edit && (
+              <motion.p variants={fadeUp} className="mt-3 text-sm text-paper/45">
+                A demo on “{DEMO_SONG.title}” by {DEMO_SONG.artist} ({DEMO_SONG.source}).{" "}
+                <Link to="/upload" className="text-mint hover:underline">
+                  Try it on your own track
+                </Link>
+              </motion.p>
+            )}
           </div>
 
           <motion.div variants={fadeUp} className="flex items-center gap-4">
@@ -1966,7 +1983,7 @@ export default function ResultPage() {
           </motion.div>
         </motion.div>
 
-        {live && <SongCard song={song} loading={songLoading} onSearch={setSongQuery} />}
+        {live && !demo && <SongCard song={song} loading={songLoading} onSearch={setSongQuery} />}
         {live && lyrics && result && (
           <motion.div variants={fadeUp} initial="hidden" animate="show" className="mt-6">
             <LyricsView

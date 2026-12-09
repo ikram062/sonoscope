@@ -166,7 +166,16 @@ export async function startAnalysis(file: File, genre: string, clipSeconds?: num
   return parse<AnalyzeJob>(res);
 }
 
+/**
+ * The demo on the upload page: a real analysis of a royalty-free song, made once and
+ * shipped as static files (web/public/demo/city-stroll, see its CREDITS.md). It opens
+ * instantly, on any server, without using a visitor's free analysis.
+ */
+export const DEMO_ID = "demo-city-stroll";
+export const DEMO_SONG = { title: "City Stroll", artist: "9JackJack8", source: "Pixabay Music" };
+
 export async function getAnalysis(id: string) {
+  if (id === DEMO_ID) return parse<AnalyzeJob>(await fetch("/demo/city-stroll/job.json"));
   return parse<AnalyzeJob>(await fetch(`/api/analyze/${id}`));
 }
 
