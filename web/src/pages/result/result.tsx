@@ -77,6 +77,8 @@ import { getSongInfo, type SongInfo } from "../../lib/song-api";
 import { SEAM_JUMP, SEAM_SMOOTH } from "../../lib/seam";
 import { ApiError } from "../../lib/api";
 import { refreshBilling, useBilling } from "../../lib/billing-api";
+import { useAuth } from "../../lib/auth-context";
+import { track as trackEvent } from "../../lib/analytics";
 
 /** "Vocals" (UI label) → "vocals" (API/player key). */
 const stemKey = (label: string) => label.toLowerCase() as StemKey;
@@ -805,7 +807,9 @@ export default function ResultPage() {
   const [showSteps, setShowSteps] = useState(false);
   // The plan: re-picking for another genre is paid; so is keeping a saved loop's stems.
   const plan = useBilling().billing;
-  const canRescore = plan?.features.rescore ?? true;
+  // A visitor's free analysis: everything to hear and tweak; saving and re-picking need an account.
+  const visitor = useAuth().status === "signed-out";
+  const canRescore = !visitor && (plan?.features.rescore ?? true);
   const keepsStems = plan?.features.savedStems ?? false;
   const [rescoreLocked, setRescoreLocked] = useState(false);
   useEffect(() => {
@@ -1034,7 +1038,12 @@ export default function ResultPage() {
     const v = pos.get();
     if (v < start || v > end) pos.set(start);
   }, [live, start, end, pos]);
+  const playedOnce = useRef(false);
   const togglePlay = () => {
+    if (!isPlaying && !playedOnce.current) {
+      playedOnce.current = true;
+      trackEvent("loop_played", { live, visitor });
+    }
     if (live) togglePlayer();
     else setPlaying((p) => !p);
     setSeeked(true);
@@ -1266,6 +1275,11 @@ export default function ResultPage() {
   const saveToLibrary = async () => {
     if (!result || saving === "saving") return;
     if (isSaved) return navigate("/library");
+    if (visitor) {
+      // The job stays on the server for an hour: sign up, then land back here to save it.
+      trackEvent("signup_prompted", { from: "save" });
+      return navigate("/sign-up", { state: { from: basePath } });
+    }
     const region = { start: (start / 100) * result.duration, end: (end / 100) * result.duration };
     const sample = player.exportWav(region, gains, barsCount * 4);
     if (!sample) return;
@@ -1313,6 +1327,7 @@ export default function ResultPage() {
         { details, original: originalWav },
       );
       setSavedKey(sampleKey);
+      trackEvent("loop_saved", { genre, bars: barsCount, edited: modified });
       void refreshBilling();
       setSaving("idle");
       setToast("Saved to your library");
@@ -1792,8 +1807,12 @@ export default function ResultPage() {
                   >
                     <span className="block pt-3.5">
                       Asking the AI to pick again for another genre comes with Music Lover and Producer.{" "}
-                      <Link to="/pricing" className="text-orchid hover:underline">
-                        See plans
+                      <Link
+                        to={visitor ? "/sign-up" : "/pricing"}
+                        state={visitor ? { from: basePath } : undefined}
+                        className="text-orchid hover:underline"
+                      >
+                        {visitor ? "Create an account" : "See plans"}
                       </Link>
                     </span>
                   </motion.p>
@@ -2042,7 +2061,7 @@ export default function ResultPage() {
                     </>
                   ) : (
                     <>
-                      <Save size={16} /> {saving === "error" ? "Try again" : "Save to library"}
+                      <Save size={16} /> {saving === "error" ? "Try again" : visitor ? "Sign up to save" : "Save to library"}
                     </>
                   )}
                 </motion.span>

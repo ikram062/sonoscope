@@ -355,9 +355,11 @@ When an AI decided, `best.reason`, `reasons`, `score` (its 0–100 genre match),
 
 Mapping onto Prisma `Sonofile`: `loopStart` = `best.start`, `loopEnd` = `best.end`, `reason` = `best.reason`, `loopStems` = `best.loop_stems`, `genre` = `genre`.
 
-## Genre detection (`genre.py`)
+## Genre detection (`genre.py`): off unless `SONOSCOPE_GENRE_MODEL=maest`
 
-The upload page suggests a genre for the track before it's analysed. The web app cuts up to three 30 s excerpts (15-85% of the way through, mono, 16 kHz) and posts them to `POST /api/song/genre`, which runs:
+> **Licence.** MAEST's weights are CC BY-NC-SA 4.0: **no commercial use**. The server only runs it when `SONOSCOPE_GENRE_MODEL=maest` is set (research, local development). Without it, `POST /api/song/genre` answers with the Apple Music catalogue's genre when the file name names the song, else `null`, and the person picks the genre themselves (the analysis takes it as a prior; it doesn't need a detector). A commercial replacement would be a small classifier trained on licensed data, or a commercially licensed tagging API.
+
+The upload page suggests a genre for the track before it's analysed. The web app cuts up to three 30 s excerpts (15-85% of the way through, mono, 16 kHz) and posts them to `POST /api/song/genre`, which (with the flag) runs:
 
 ```bash
 python stems/genre.py song.mp3 [--json]
@@ -369,6 +371,17 @@ It uses MTG's [MAEST](https://huggingface.co/mtg-upf/discogs-maest-30s-pw-129e) 
 The server prefers what it hears; when the model isn't sure it falls back to the Apple Music catalogue's genre, if the file name names the artist and the title (see `server/src/services/songinfo.services.ts`). On 13 full songs it named the expected genre for 11; the misses were R&B heard as Hip-Hop (Khalid) and an electronic track heard as R&B. Instrumentals of pop songs tend to read as Electronic (Downtempo, Chillwave): without the vocal, they are.
 
 LAION's CLAP was tried first and dropped: `laion/larger_clap_music`'s published weights are an untrained initialisation (every text prompt embeds to the same vector), and the general `clap-htsat-fused` scored near chance zero-shot on this set.
+
+## BPM and key finder (`bpm_key.py`)
+
+The free tool at `/tools/bpm-key` (no account). The browser sends up to four minutes from the middle of the song, mono at 22.05 kHz, to `POST /api/song/bpm-key` (rate limited per IP: `BPM_KEY_PER_HOUR`, default 20; three at a time), which runs:
+
+```bash
+python stems/bpm_key.py song.mp3 [--json]
+# 118.0 BPM (clarity 0.53), F major / 7B (100%; else D minor) in 7.3 s
+```
+
+No separation: it reuses `find_loop`'s tempo picker (`_pick_tempo`) on the mix's onset envelopes, then tracks the beats through the song and fits a line to their times to pin the tempo below the autocorrelation's ~0.5 BPM lag steps (snapped to a whole BPM within 0.25). The key is the best of `find_loop`'s major/minor profile correlations on the harmonic part of the mix (HPSS, margin 3), with the runner-up and a Camelot number. On six test tracks it took 6-10 s on CPU.
 
 ## `analyze.py` output
 

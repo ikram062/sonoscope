@@ -2,6 +2,7 @@
 
 import { useEffect, useSyncExternalStore } from "react";
 import { api, session } from "./api";
+import { track } from "./analytics";
 
 export type PlanId = "FREE" | "MUSIC_LOVER" | "PRODUCER";
 export type BillingMode = "stripe" | "test" | "off";
@@ -65,6 +66,7 @@ const fetchBilling = () => api<Billing>("/billing");
 
 /** Change plan: resolves to a Stripe Checkout URL to go to, or null when it's done. */
 export async function changePlan(plan: PlanId) {
+  track("plan_change_started", { plan, from: state.billing?.plan ?? null });
   const r = await api<{ url: string | null; billing: Billing | null }>("/billing/change", { method: "POST", body: { plan } });
   if (r.billing) store.set(r.billing);
   return r.url;

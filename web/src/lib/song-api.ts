@@ -72,3 +72,39 @@ export async function genreExcerpts(audio: AudioBuffer): Promise<Blob> {
 
 export const detectGenre = (fileName: string, excerpts: Blob) =>
   api<GenreGuess>(`/song/genre?${new URLSearchParams({ name: fileName })}`, { method: "POST", body: excerpts });
+
+/** The free BPM and key finder (server: POST /api/song/bpm-key, stems/bpm_key.py). */
+export type BpmKey = {
+  bpm: number | null;
+  /** How clear the pulse is, 0-1. */
+  clarity: number;
+  /** Half and double time, for when the beat is felt the other way. */
+  half: number | null;
+  double: number | null;
+  /** E.g. "F minor"; null when nothing tonal was heard. */
+  key: string | null;
+  /** The key on the Camelot wheel, e.g. "4A". */
+  camelot: string | null;
+  keyConfidence: number;
+  /** The runner-up key (often the relative major or minor). */
+  altKey: string | null;
+  seconds: number;
+};
+
+const BPM_KEY_RATE = 22_050; // what the analyzer works at
+const BPM_KEY_MAX_S = 240;
+
+/** Up to four minutes from the middle of the song, mono at 22.05 kHz, as a WAV (~10 MB at most). */
+export async function bpmKeyExcerpt(audio: AudioBuffer): Promise<Blob> {
+  const len = Math.min(BPM_KEY_MAX_S, audio.duration);
+  const from = Math.max(0, (audio.duration - len) / 2);
+  const ctx = new OfflineAudioContext(1, Math.ceil(len * BPM_KEY_RATE), BPM_KEY_RATE);
+  const src = ctx.createBufferSource();
+  src.buffer = audio;
+  src.connect(ctx.destination);
+  src.start(0, from, len);
+  const out = await ctx.startRendering();
+  return encodeWav([out.getChannelData(0)], BPM_KEY_RATE);
+}
+
+export const findBpmKey = (wav: Blob) => api<BpmKey>("/song/bpm-key", { method: "POST", body: wav, auth: false });

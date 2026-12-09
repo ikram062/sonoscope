@@ -27,6 +27,9 @@ import { usePreferences } from "../../lib/preferences";
 import { GENRE_LABEL } from "../../lib/analyze-api";
 import { detectGenre, genreExcerpts, type GenreGuess } from "../../lib/song-api";
 import { remaining, useBilling } from "../../lib/billing-api";
+import { useAuth } from "../../lib/auth-context";
+import { trialUsed } from "../../lib/trial";
+import { track } from "../../lib/analytics";
 
 const genreMeta: Record<string, { hint: string; icon: typeof Drum }> = {
   "Hip-Hop": { hint: "Drum breaks & chops", icon: Drum },
@@ -323,6 +326,11 @@ export default function UploadPage() {
   const outOfFinds = left === 0;
   const resets = billing ? new Date(billing.resetsAt).toLocaleDateString(undefined, { month: "long", day: "numeric" }) : "";
 
+  // Signed out: one free analysis; once it's used, the button offers an account instead.
+  const visitor = useAuth().status === "signed-out";
+  const [trialDone] = useState(trialUsed);
+  const needsAccount = visitor && trialDone;
+
   const ready = !!file && !decoding;
   const heard = detect?.status === "done" && detect.result.genre ? GENRE_LABEL[detect.result.genre] : null;
   const accent = genreColor[genre];
@@ -343,6 +351,23 @@ export default function UploadPage() {
           <motion.p variants={fadeUp} className="mt-4 max-w-lg leading-7 text-paper/55">
             Pick a direction so Sonoscope knows what to listen for, then add your track.
           </motion.p>
+          {visitor && (
+            <motion.p variants={fadeUp} className="mt-3 text-sm text-paper/45">
+              {needsAccount ? (
+                <>
+                  You've used your free analysis.{" "}
+                  <Link to="/sign-up" state={{ from: "/upload" }} className="text-mint hover:underline">
+                    Create a free account
+                  </Link>{" "}
+                  to keep going.
+                </>
+              ) : (
+                <>
+                  <span className="text-mint">Your first analysis is free.</span> No account needed.
+                </>
+              )}
+            </motion.p>
+          )}
         </motion.div>
 
         <div className="mt-12 grid gap-10 lg:grid-cols-[minmax(0,1fr)_340px] lg:gap-12">
@@ -617,7 +642,16 @@ export default function UploadPage() {
               </Link>
             </Tooltip>
           )}
-          {outOfFinds ? (
+          {needsAccount ? (
+            <Link
+              to="/sign-up"
+              state={{ from: "/upload" }}
+              onClick={() => track("signup_prompted", { from: "upload" })}
+              className={`${btn.primary} w-full sm:w-auto`}
+            >
+              Create a free account <ArrowRight size={16} />
+            </Link>
+          ) : outOfFinds ? (
             <Link to="/pricing" className={`${btn.primary} w-full sm:w-auto`}>
               <Sparkles size={15} /> Get more sample finds
             </Link>

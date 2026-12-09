@@ -12,11 +12,13 @@ import {
   startJob,
 } from '../services/analyze.services.js'
 import { HeavyJobBusyError } from '../services/heavy-job.js'
-import { requireAuth } from '../middlewares/requireAuth.middleware'
+import { optionalAuth, requireAuth } from '../middlewares/requireAuth.middleware'
+import { TrialError, assertTrial, refundTrial, useTrial } from '../services/trial.services.js'
 import { PlanError, assertAllowance, assertFeature, recordUsage, sendPlanError } from '../services/billing.services.js'
 
 // POST   /api/analyze?genre=HIP_HOP&clip=30&device=auto   body: raw audio bytes, header X-Filename
-//        (signed in; counts against the plan's monthly sample finds when it finishes)
+//        (signed in: counts against the plan's monthly sample finds when it finishes;
+//        signed out: the visitor's one free analysis, known by IP and the X-Trial-Id header)
 // GET    /api/analyze/:id                                  job status + stage (poll until status !== "running")
 // POST   /api/analyze/:id/rescore?genre=RNB                re-pick the loop for another genre (seconds; paid plans)
 // GET    /api/analyze/:id/:file.wav                        loop, mix, <stem> or loop_<stem>
@@ -24,8 +26,9 @@ import { PlanError, assertAllowance, assertFeature, recordUsage, sendPlanError }
 
 const router = Router()
 const DEVICES = new Set(['auto', 'cpu', 'cuda', 'mps'])
+const TRIAL_MAX_BYTES = 30 * 1024 * 1024 // a song, not an album
 
-router.post('/', requireAuth, express.raw({ type: () => true, limit: '100mb' }), async (req, res) => {
+router.post('/', optionalAuth, express.raw({ type: () => true, limit: '100mb' }), async (req, res) => {
   if (!isPythonReady()) {
     res.status(503).json({
       error: { type: 'NotInstalled', message: 'Analyzer not installed. See stems/README.md (create stems/.venv).' },
@@ -53,20 +56,37 @@ router.post('/', requireAuth, express.raw({ type: () => true, limit: '100mb' }),
     return
   }
 
-  const user = req.user!
+  const user = req.user
+  const ip = req.ip ?? req.socket.remoteAddress ?? 'unknown'
+  const trialId = req.header('x-trial-id') || undefined
   try {
-    await assertAllowance(user, 'ANALYSIS')
+    if (user) await assertAllowance(user, 'ANALYSIS')
+    else {
+      assertTrial(ip, trialId)
+      if (req.body.length > TRIAL_MAX_BYTES) {
+        res.status(413).json({ error: { type: 'TooLarge', message: 'The free analysis takes files up to 30 MB. Sign up for larger ones.' } })
+        return
+      }
+    }
     const job = await startJob({
       data: req.body,
       fileName,
       genre,
       clipSeconds: clip,
       device,
-      onEnd: (ok) => ok && recordUsage(user.id, 'ANALYSIS'),
+      onEnd: (ok) => {
+        if (user) ok && recordUsage(user.id, 'ANALYSIS')
+        else if (!ok) refundTrial(ip, trialId)
+      },
     })
-    res.status(202).json(describeJob(job))
+    if (!user) useTrial(ip, trialId)
+    res.status(202).json({ ...describeJob(job), trial: !user })
   } catch (err) {
     if (err instanceof PlanError) return sendPlanError(res, err)
+    if (err instanceof TrialError) {
+      res.status(err.type === 'SignUpRequired' ? 401 : 429).json({ error: { type: err.type, message: err.message } })
+      return
+    }
     if (err instanceof HeavyJobBusyError) {
       res.status(409).json({ error: { type: 'Busy', message: err.message } })
       return
