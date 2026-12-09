@@ -9,6 +9,7 @@ import { AuthContext, useAccount, useAuth, type AuthState, type User } from "../
 import { btn } from "../lib/styles";
 import { useBilling } from "../lib/billing-api";
 import { PlanTag } from "./plans";
+import { identify, resetIdentity, track } from "../lib/analytics";
 
 type AuthResponse = { tokens: Tokens; user: User };
 
@@ -24,6 +25,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .then((u) => {
         setUser(u);
         setStatus("signed-in");
+        identify(u.id);
       })
       .catch((e: unknown) => {
         // A rejected token ends the session; a server that's down doesn't.
@@ -43,10 +45,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [],
   );
 
-  const accept = useCallback((d: AuthResponse) => {
+  const accept = useCallback((d: AuthResponse, how: "signed_in" | "signed_up") => {
     session.set(d.tokens);
     setUser(d.user);
     setStatus("signed-in");
+    identify(d.user.id);
+    track(how);
   }, []);
 
   const value = useMemo<AuthState>(
@@ -54,7 +58,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       status,
       user,
       signIn: async (email, password) =>
-        accept(await api<AuthResponse>("/auth/login", { method: "POST", body: { email, password }, auth: false })),
+        accept(
+          await api<AuthResponse>("/auth/login", { method: "POST", body: { email, password }, auth: false }),
+          "signed_in",
+        ),
       signUp: async (username, email, password) =>
         accept(
           await api<AuthResponse>("/auth/register", {
@@ -62,8 +69,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             body: { username, email, password },
             auth: false,
           }),
+          "signed_up",
         ),
-      signOut: () => session.set(null),
+      signOut: () => {
+        session.set(null);
+        resetIdentity();
+      },
     }),
     [status, user, accept],
   );

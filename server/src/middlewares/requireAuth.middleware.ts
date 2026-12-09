@@ -28,3 +28,13 @@ export const requireAuth = async (req: Request, res: Response, next: NextFunctio
     return res.status(403).json({ error: "Invalid or expired token" });
   }
 };
+
+/**
+ * Signed in or not: sets req.user when a valid token comes, else goes on without one.
+ * A token that is sent but invalid or expired still gets 403, so the app refreshes it
+ * instead of quietly being treated as a visitor.
+ */
+export const optionalAuth = async (req: Request, res: Response, next: NextFunction) => {
+  if (!req.headers.authorization) return next();
+  return requireAuth(req, res, next);
+};

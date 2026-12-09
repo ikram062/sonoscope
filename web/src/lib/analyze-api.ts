@@ -1,7 +1,8 @@
 /** Client for the loop analysis API (server/src/routes/analyze.routes.ts). */
 
 import { StemApiError, type StemKey } from "./stems-api";
-import { authFetch } from "./api";
+import { authFetch, session } from "./api";
+import { trialId } from "./trial";
 
 export type LoopPick = {
   start: number;
@@ -96,6 +97,8 @@ export function scaleGrid(grid: BeatGrid, feel: Feel, anchor: number): BeatGrid 
 
 export type AnalyzeJob = {
   id: string;
+  /** Set when it was started: a signed-out visitor's free analysis. */
+  trial?: boolean;
   status: "running" | "done" | "error";
   stage: "queued" | "separating" | "beats" | "scoring" | "matching" | "deciding" | "done" | "error";
   stageLabel: string;
@@ -153,11 +156,13 @@ async function parse<T>(res: Response): Promise<T> {
 export async function startAnalysis(file: File, genre: string, clipSeconds?: number) {
   const q = new URLSearchParams({ genre: GENRE_ENUM[genre] ?? genre });
   if (clipSeconds) q.set("clip", String(clipSeconds));
-  const res = await authFetch(`/api/analyze?${q}`, {
-    method: "POST",
-    headers: { "X-Filename": encodeURIComponent(file.name), "Content-Type": "application/octet-stream" },
-    body: file,
-  });
+  const headers: Record<string, string> = {
+    "X-Filename": encodeURIComponent(file.name),
+    "Content-Type": "application/octet-stream",
+  };
+  // Signed out: the visitor's one free analysis, counted by this id (and their IP).
+  if (!session.get()) headers["X-Trial-Id"] = trialId();
+  const res = await authFetch(`/api/analyze?${q}`, { method: "POST", headers, body: file });
   return parse<AnalyzeJob>(res);
 }
 

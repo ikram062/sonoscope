@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { Route, Routes, useLocation } from "react-router-dom";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { Frame } from "./components/shell";
@@ -13,7 +13,9 @@ import { SignInPage, SignUpPage } from "./pages/auth/auth";
 import AccountPage from "./pages/account/account";
 import StemsPage from "./pages/stems/stems";
 import PricingPage from "./pages/pricing/pricing";
+import BpmKeyPage from "./pages/tools/bpm-key";
 import { usePreferences } from "./lib/preferences";
+import { track } from "./lib/analytics";
 
 /** One animation key per page: the result page and its editor, and each auth flow's steps, share one. */
 function pageKey(pathname: string) {
@@ -27,6 +29,9 @@ const guard = (el: ReactNode) => <RequireAuth>{el}</RequireAuth>;
 
 function AnimatedRoutes() {
   const location = useLocation();
+  // One pageview per route (not per query string or edit sub-page).
+  const key = pageKey(location.pathname);
+  useEffect(() => track("$pageview"), [key]);
   return (
     <AnimatePresence mode="wait" onExitComplete={() => window.scrollTo(0, 0)}>
       <motion.div key={pageKey(location.pathname)} variants={page} initial="hidden" animate="show" exit="exit">
@@ -36,13 +41,15 @@ function AnimatedRoutes() {
           <Route path="/sign-in" element={<SignInPage />} />
           <Route path="/sign-up" element={<SignUpPage />} />
           <Route path="/pricing" element={<PricingPage />} />
-          <Route path="/upload" element={guard(<UploadPage />)} />
-          <Route path="/processing" element={guard(<ProcessingPage />)} />
+          <Route path="/tools/bpm-key" element={<BpmKeyPage />} />
+          {/* Open to visitors: their first analysis is free, no account needed. */}
+          <Route path="/upload" element={<UploadPage />} />
+          <Route path="/processing" element={<ProcessingPage />} />
           <Route path="/stems" element={guard(<StemsPage />)} />
           <Route path="/library" element={guard(<LibraryPage />)} />
           <Route path="/library/:id/*" element={guard(<ResultPage />)} />
           <Route path="/account/*" element={guard(<AccountPage />)} />
-          <Route path="/result/:id/*" element={guard(<ResultPage />)} />
+          <Route path="/result/:id/*" element={<ResultPage />} />
           <Route path="*" element={<HomePage />} />
         </Routes>
       </motion.div>

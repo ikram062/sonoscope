@@ -16,6 +16,9 @@ import {
 } from "../../lib/analyze-api";
 import { StemApiError } from "../../lib/stems-api";
 import { refreshBilling } from "../../lib/billing-api";
+import { session } from "../../lib/api";
+import { track } from "../../lib/analytics";
+import { markTrialUsed } from "../../lib/trial";
 
 export type AnalysisState = {
   genre?: string;
@@ -55,8 +58,25 @@ export default function ProcessingPage() {
     if (!state.file) return;
     let alive = true;
     let poll: ReturnType<typeof setInterval> | undefined;
-    const promise = started.get(location.key) ?? startAnalysis(state.file, genre);
-    started.set(location.key, promise);
+    let promise = started.get(location.key);
+    if (!promise) {
+      // First time for this navigation (effects can run twice): start it, and count it once.
+      promise = startAnalysis(state.file, genre);
+      started.set(location.key, promise);
+      track("analysis_started", { genre, signedIn: !!session.get(), seconds: Math.round(state.duration ?? 0) });
+      promise.then(
+        (j) => {
+          if (!j.trial) return;
+          markTrialUsed();
+          track("trial_started", { genre });
+        },
+        (e: unknown) => {
+          const type = e instanceof StemApiError ? e.type : "Error";
+          if (type === "SignUpRequired") markTrialUsed();
+          track(type === "SignUpRequired" || type === "TrialsBusy" ? "trial_blocked" : "analysis_failed", { type });
+        },
+      );
+    }
     const fail = (e: unknown) => {
       if (!alive) return;
       setError({ type: e instanceof StemApiError ? e.type : "Error", message: (e as Error).message });
@@ -72,7 +92,10 @@ export default function ProcessingPage() {
             if (!alive) return;
             setJob(next);
             if (next.status !== "running") clearInterval(poll);
-            if (next.status === "error") setError(next.error ?? { type: "Error", message: "Analysis failed" });
+            if (next.status === "error") {
+              setError(next.error ?? { type: "Error", message: "Analysis failed" });
+              track("analysis_failed", { type: next.error?.type ?? "Error", stage: next.stage });
+            }
           } catch (e) {
             clearInterval(poll);
             fail(e);
@@ -86,7 +109,7 @@ export default function ProcessingPage() {
       clearInterval(poll);
       clearInterval(tick);
     };
-  }, [state.file, genre, location.key]);
+  }, [state.file, state.duration, genre, location.key]);
 
   const stages = [
     { label: "Separating stems", detail: "Vocals, drums, bass, guitar, piano, other" },
@@ -126,7 +149,15 @@ export default function ProcessingPage() {
   const done = job?.status === "done";
   // The finished analysis counts against the plan: show the new count everywhere.
   useEffect(() => {
-    if (done) void refreshBilling();
+    if (!done) return;
+    void refreshBilling();
+    track("analysis_completed", {
+      genre,
+      seconds: Math.round((Date.now() - startedAt) / 1000),
+      decidedBy: job?.result?.decided_by?.kind ?? null,
+    });
+    // Once per finished analysis.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [done]);
   useEffect(() => {
     if (!done || !job) return;
@@ -143,6 +174,43 @@ export default function ProcessingPage() {
     if (jobId.current) void deleteAnalysis(jobId.current);
     navigate("/upload");
   };
+
+  if (error && (error.type === "SignUpRequired" || error.type === "TrialsBusy")) {
+    return (
+      <section className="container-page flex min-h-[calc(100vh-4rem)] flex-col justify-center py-12">
+        <motion.div variants={fadeUp} className="glass mx-auto w-full max-w-lg rounded-2xl p-8 text-center">
+          <span className="mx-auto grid size-11 place-items-center rounded-full border border-mint/30 bg-mint/10 text-mint">
+            <Sparkles size={19} />
+          </span>
+          <h1 className="mt-5 text-2xl font-medium tracking-[-.03em]">
+            {error.type === "SignUpRequired" ? (
+              <>
+                Keep <Serif>digging.</Serif>
+              </>
+            ) : (
+              "Free analyses are busy"
+            )}
+          </h1>
+          <p className="mt-3 text-sm leading-6 text-paper/55">
+            {error.message} The Free plan finds loops in a few songs every month, no card needed.
+          </p>
+          <div className="mt-7 flex flex-wrap justify-center gap-3">
+            <Link
+              to="/sign-up"
+              state={{ from: "/upload" }}
+              onClick={() => track("signup_prompted", { from: "trial" })}
+              className={btn.primary}
+            >
+              Create a free account <ArrowRight size={16} />
+            </Link>
+            <Link to="/sign-in" state={{ from: "/upload" }} className={btn.secondary}>
+              Sign in
+            </Link>
+          </div>
+        </motion.div>
+      </section>
+    );
+  }
 
   if (error && (error.type === "LimitReached" || error.type === "PlanRequired")) {
     return (

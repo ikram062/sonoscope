@@ -103,6 +103,7 @@ export function Footer() {
             ["Stem Separator", "/stems"],
             ["AI Sample Finder", "/upload"],
             ["Library", "/library"],
+            ["BPM & key finder", "/tools/bpm-key"],
             ["Pricing", "/pricing"],
           ]}
         />
