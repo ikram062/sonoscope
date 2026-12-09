@@ -24,7 +24,8 @@ import {
 } from "lucide-react";
 import { AnalysisVisual } from "../../components/analysis-visual";
 import { Waveform } from "../../components/waveform";
-import { ActionBar, EqBars, Eyebrow, IconFor, Meter, Num, PlayButton, Serif } from "../../components/ui";
+import { ActionBar, EqBars, Eyebrow, IconFor, Meter, Num, PlayButton, Serif, Toast } from "../../components/ui";
+import { MidiButton } from "../../components/midi-button";
 import { Link } from "react-router-dom";
 import { PLAN_NAME, refreshBilling, remaining, useBilling } from "../../lib/billing-api";
 import { btn } from "../../lib/styles";
@@ -300,6 +301,12 @@ function Mixer({ job, file, onDiscard }: { job: StemJob; file: File | null; onDi
   }, [toggle]);
 
   const base = job.fileName.replace(/\.[^.]+$/, "");
+  const [toast, setToast] = useState<string | null>(null);
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 2600);
+    return () => clearTimeout(t);
+  }, [toast]);
   const seekPct = (p: number) => player.seek((p / 100) * player.duration);
 
   return (
@@ -458,6 +465,18 @@ function Mixer({ job, file, onDiscard }: { job: StemJob; file: File | null; onDi
                           S
                         </motion.button>
                       </Tooltip>
+                      {k === "drums" ? (
+                        <span aria-hidden className="size-8" />
+                      ) : (
+                        <MidiButton
+                          stem={k}
+                          ready={player.ready}
+                          buffer={() => player.bufferOf(k)}
+                          fileName={`${base} - ${name}`}
+                          where="stems"
+                          onResult={setToast}
+                        />
+                      )}
                       <Tooltip title={`Download ${name}.wav`}>
                         <a
                           href={job.stems![k]}
@@ -518,6 +537,7 @@ function Mixer({ job, file, onDiscard }: { job: StemJob; file: File | null; onDi
         </div>
       </ActionBar>
       </motion.div>
+      <Toast message={toast} />
     </>
   );
 }

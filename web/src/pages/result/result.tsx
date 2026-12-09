@@ -74,6 +74,7 @@ import {
 } from "../../lib/analyze-api";
 import { STEM_KEYS, type StemKey } from "../../lib/stems-api";
 import { useStemPlayer } from "../../lib/use-stem-player";
+import { MidiButton } from "../../components/midi-button";
 import { deleteLoop, getLoop, saveLoop, type LoopDetails, type SavedLoop } from "../../lib/library-api";
 import { getSongInfo, type SongInfo } from "../../lib/song-api";
 import { alignLyrics, getLyrics, type Lyrics } from "../../lib/lyrics-api";
@@ -1934,6 +1935,22 @@ export default function ResultPage() {
                         <Meter level={meters[s]} color={c} />
                       </div>
                     </motion.div>
+                    {stemKey(s) === "drums" || !player.tracks.some((t) => t.key === stemKey(s)) ? (
+                      <span aria-hidden className="size-8 shrink-0" />
+                    ) : (
+                      <MidiButton
+                        stem={stemKey(s)}
+                        ready={player.ready}
+                        buffer={() => player.bufferOf(stemKey(s))}
+                        // The loop as it's set now; a saved loop's audio starts at the loop.
+                        start={(start / 100) * track.duration - (stored?.start ?? 0)}
+                        end={(end / 100) * track.duration - (stored?.start ?? 0)}
+                        bpm={Math.round(bpm * 10) / 10}
+                        fileName={`${track.title.replace(/\.[^.]+$/, "")} - ${stemKey(s)} - ${barsCount}-bar loop`}
+                        where="loop"
+                        onResult={setToast}
+                      />
+                    )}
                     <Tooltip title={isMuted ? "Unmute" : "Mute"}>
                       <motion.button
                         type="button"

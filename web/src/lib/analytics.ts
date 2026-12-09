@@ -33,7 +33,8 @@ export type AnalyticsEvent =
   | "song_preview_played"
   | "lyrics_shown"
   | "open_in_spotify"
-  | "demo_opened";
+  | "demo_opened"
+  | "midi_exported";
 
 type Props = Record<string, string | number | boolean | null | undefined>;
 
