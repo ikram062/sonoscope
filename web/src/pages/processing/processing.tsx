@@ -27,6 +27,8 @@ export type AnalysisState = {
   bars?: number[] | null;
   /** The uploaded song. History state can hold a File, so it survives this navigation. */
   file?: File;
+  /** "Artist - Title" when the song was picked in the search: the result page looks it up by that. */
+  songQuery?: string;
 };
 
 const PLACEHOLDER_WAVE = demoWave(7, 120);

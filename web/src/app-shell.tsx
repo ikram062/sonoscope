@@ -14,6 +14,7 @@ import AccountPage from "./pages/account/account";
 import StemsPage from "./pages/stems/stems";
 import PricingPage from "./pages/pricing/pricing";
 import BpmKeyPage from "./pages/tools/bpm-key";
+import SongSearchPage from "./pages/search/search";
 import { usePreferences } from "./lib/preferences";
 import { track } from "./lib/analytics";
 
@@ -42,6 +43,7 @@ function AnimatedRoutes() {
           <Route path="/sign-up" element={<SignUpPage />} />
           <Route path="/pricing" element={<PricingPage />} />
           <Route path="/tools/bpm-key" element={<BpmKeyPage />} />
+          <Route path="/search" element={<SongSearchPage />} />
           {/* Open to visitors: their first analysis is free, no account needed. */}
           <Route path="/upload" element={<UploadPage />} />
           <Route path="/processing" element={<ProcessingPage />} />

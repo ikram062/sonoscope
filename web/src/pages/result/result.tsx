@@ -74,6 +74,8 @@ import { STEM_KEYS, type StemKey } from "../../lib/stems-api";
 import { useStemPlayer } from "../../lib/use-stem-player";
 import { deleteLoop, getLoop, saveLoop, type LoopDetails, type SavedLoop } from "../../lib/library-api";
 import { getSongInfo, type SongInfo } from "../../lib/song-api";
+import { alignLyrics, getLyrics, type Lyrics } from "../../lib/lyrics-api";
+import { LyricsView } from "../../components/lyrics";
 import { SEAM_JUMP, SEAM_SMOOTH } from "../../lib/seam";
 import { ApiError } from "../../lib/api";
 import { refreshBilling, useBilling } from "../../lib/billing-api";
@@ -1191,7 +1193,7 @@ export default function ResultPage() {
           storedSong?.locked && plan?.features.songStory
           ? `${storedSong.artist} - ${storedSong.title}`
           : null
-      : (job?.fileName ?? null);
+      : (state.songQuery ?? job?.fileName ?? null);
   const songQ = songQuery ?? autoQuery;
   useEffect(() => {
     if (!songQ) return;
@@ -1205,6 +1207,35 @@ export default function ResultPage() {
   }, [songQ]);
   const song = songQ ? (songFound?.q === songQ ? songFound.song : null) : (stored?.details?.song ?? null);
   const songLoading = live && (songQ ? songFound?.q !== songQ : !!libraryId && !stored);
+
+  // The song's lyrics, following the track as it plays. Lyric databases time one
+  // release; the vocal stem says where the singing really is in this file.
+  const songDuration = result?.duration ?? null;
+  // Only for a sure match (artist and title, or a song the person looked up): lyrics of
+  // another song with the same title would be worse than none.
+  const sureSong = !!song && (song.match === "exact" || !!songQuery);
+  const lyricsKey = live && song && sureSong ? `${song.artist}|${song.title}|${songDuration ?? ""}` : null;
+  const [lyricsFound, setLyricsFound] = useState<{ key: string; lyrics: Lyrics | null } | null>(null);
+  const lyrics = lyricsKey && lyricsFound?.key === lyricsKey ? lyricsFound.lyrics : null;
+  useEffect(() => {
+    if (!lyricsKey || !song) return;
+    let alive = true;
+    getLyrics(song.title, song.artist, songDuration)
+      .then((l) => {
+        if (!alive) return;
+        setLyricsFound({ key: lyricsKey, lyrics: l });
+        if (l) trackEvent("lyrics_shown", { sync: l.sync });
+      })
+      .catch(() => alive && setLyricsFound({ key: lyricsKey, lyrics: null }));
+    return () => {
+      alive = false;
+    };
+  }, [lyricsKey, song, songDuration]);
+  const vocals = player.ready ? player.bufferOf("vocals") : null;
+  const lyricsOffset = useMemo(
+    () => (lyrics?.lines && vocals ? alignLyrics(lyrics.lines, vocals) : 0),
+    [lyrics, vocals],
+  );
 
   const rescore = (g: string) => {
     if (!live) return setGenre(g);
@@ -1936,6 +1967,21 @@ export default function ResultPage() {
         </motion.div>
 
         {live && <SongCard song={song} loading={songLoading} onSearch={setSongQuery} />}
+        {live && lyrics && result && (
+          <motion.div variants={fadeUp} initial="hidden" animate="show" className="mt-6">
+            <LyricsView
+              lyrics={lyrics}
+              getTime={player.position}
+              playing={player.isPlaying}
+              offset={lyricsOffset}
+              loop={[(start / 100) * result.duration, (end / 100) * result.duration]}
+              onSeek={(t) => player.seek(t)}
+              artwork={song?.artwork}
+              className="h-[460px]"
+              note={lyrics.lines ? (lyricsOffset ? "Lined up with your track" : "Synced") : null}
+            />
+          </motion.div>
+        )}
       </section>
 
       <ActionBar>
