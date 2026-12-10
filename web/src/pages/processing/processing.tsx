@@ -254,7 +254,11 @@ export default function ProcessingPage() {
           <h1 className="mt-5 text-2xl font-medium tracking-[-.03em]">
             {error.type === "NoTrack" ? "Nothing to analyze" : "The analysis didn't finish"}
           </h1>
-          <p className="mt-3 text-sm leading-6 text-paper/55">{error.message}</p>
+          <p className="mt-3 text-sm leading-6 text-paper/55">
+            {error.type === "TrackTooShortError"
+              ? "This file is too short to find a loop in: Sonoscope picks 4 or 8 bars out of a longer stretch of music, so it needs at least 5 or 6 full bars. An exported loop is too short. Add the song itself, or a part of it longer than 30 seconds."
+              : error.message}
+          </p>
           {error.type !== "NoTrack" && <p className="mt-1 font-mono text-[11px] text-paper/30">{error.type}</p>}
           <Link to="/upload" className={`${btn.primary} mt-7`}>
             <ArrowLeft size={16} /> Back to upload

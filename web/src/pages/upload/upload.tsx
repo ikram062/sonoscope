@@ -200,6 +200,9 @@ function LoadingWave() {
   );
 }
 
+/** Shorter than this, a file may not hold the 5+ full bars the loop finder needs. */
+const SHORT_SECONDS = 20;
+
 export default function UploadPage() {
   const navigate = useNavigate();
   const { prefs } = usePreferences();
@@ -551,6 +554,14 @@ export default function UploadPage() {
                         )}
                       </AnimatePresence>
                     </div>
+                    {duration > 0 && duration < SHORT_SECONDS && (
+                      <p className="mt-3 flex items-start gap-2 rounded-xl border border-amber-300/20 bg-amber-300/[.06] px-3.5 py-2.5 text-xs leading-5 text-amber-100/80">
+                        <CircleAlert size={14} className="mt-0.5 shrink-0 text-amber-300" />
+                        This file is only {Math.round(duration)} seconds long. Sonoscope picks a 4- or 8-bar loop out of a
+                        longer stretch of music, so an exported loop or a very short clip may be too short to analyze. The
+                        whole song works best.
+                      </p>
+                    )}
                     <GenreDetect detect={detect} genre={genre} onUse={pick} />
                     {url && (
                       <audio
