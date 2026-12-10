@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: sonoscope
+    runtime: docker
+    plan: pro
+    branch: main
+    autoDeployTrigger: checksPass
+    healthCheckPath: /healthz
+    preDeployCommand: ./node_modules/.bin/prisma migrate deploy --config prisma7.config.ts
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: REFRESH_TOKEN_SECRET
+        generateValue: true
+      - key: CLOUDINARY_URL
+        sync: false
+      - key: TRUST_PROXY
+        value: "1"
