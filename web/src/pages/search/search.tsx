@@ -16,17 +16,26 @@ import {
   ArrowLeft,
   ArrowRight,
   ExternalLink,
+  History,
   LoaderCircle,
   Lock,
   Pause,
   Play,
   Search,
   Sparkles,
+  X,
 } from "lucide-react";
 import { Footer } from "../../components/shell";
 import { Eyebrow, Serif } from "../../components/ui";
 import { LyricsView } from "../../components/lyrics";
 import { TempoKey } from "../../components/tempo-key";
+import {
+  clearRecent,
+  forgetSearch,
+  rememberSearch,
+  rememberSong,
+  useRecent,
+} from "../../lib/recent";
 import {
   getLyrics,
   previewSync,
@@ -1211,6 +1220,7 @@ export default function SongSearchPage() {
     null,
   );
   const preview = usePreview();
+  const recent = useRecent();
   const query = q.trim();
   const loading = query.length >= 2 && found?.q !== query;
   // While a new search runs, the last results stay (dimmed) rather than blinking out.
@@ -1231,6 +1241,11 @@ export default function SongSearchPage() {
       ? carried
       : (found?.songs.find((s) => songKey(s) === openKey) ??
         (deep?.key === openKey ? deep.song : null));
+
+  // Every song opened (from the results, history or a link) goes to the top of the recent list.
+  useEffect(() => {
+    if (open) rememberSong(open);
+  }, [open]);
 
   // A shared link, or history without the song in it: find the song again.
   useEffect(() => {
@@ -1311,25 +1326,29 @@ export default function SongSearchPage() {
       const from = covers.current.get(nowKey)?.getBoundingClientRect();
       freeze(gridView.current, 0);
       window.scrollTo({ top: 0, behavior: "instant" });
-      if (from && detailCover.current) fly(detailCover.current, from, 12, 16);
+      const radius = parseFloat(getComputedStyle(covers.current.get(nowKey) ?? document.body).borderRadius) || 12;
+      if (from && detailCover.current) fly(detailCover.current, from, radius, 16);
     } else if (!nowKey && was) {
       const from = detailCover.current?.getBoundingClientRect();
       freeze(detailView.current, 10);
       window.scrollTo({ top: gridScroll.current, behavior: "instant" });
       const card = covers.current.get(was);
-      if (from && card) fly(card, from, 16, 12);
+      if (from && card) fly(card, from, 16, parseFloat(getComputedStyle(card).borderRadius) || 12);
     } else {
       window.scrollTo({ top: 0, behavior: "instant" });
     }
   }, [nowKey]);
 
-  const openSong = (s: SongHit) =>
+  const openSong = (s: SongHit) => {
+    // A search that led to a song is worth keeping; half-typed ones aren't.
+    if (query) rememberSearch(query);
     navigate(
       {
         search: `?${new URLSearchParams({ ...(query ? { q: query } : {}), song: songKey(s) })}`,
       },
       { state: { song: s, fromGrid: true } },
     );
+  };
   const closeSong = () => {
     if ((location.state as { fromGrid?: boolean } | null)?.fromGrid)
       navigate(-1);
@@ -1423,23 +1442,111 @@ export default function SongSearchPage() {
                       variants={fadeUp}
                       className="mt-6 flex flex-wrap justify-center gap-2"
                     >
-                      {SUGGESTIONS.map((s, i) => (
-                        <motion.button
-                          key={s}
-                          type="button"
-                          initial={{ opacity: 0, y: 6 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          transition={{ delay: 0.3 + i * 0.05 }}
-                          whileHover={{ y: -2 }}
-                          onClick={() => search(s)}
-                          className="rounded-full border border-white/[.09] bg-white/[.03] px-3.5 py-1.5 text-sm text-paper/65 transition-colors hover:border-white/20 hover:text-paper"
-                        >
-                          {s}
-                        </motion.button>
-                      ))}
+                      {recent.searches.length
+                        ? recent.searches.map((s, i) => (
+                            <motion.span
+                              key={s}
+                              layout
+                              initial={{ opacity: 0, y: 6 }}
+                              animate={{ opacity: 1, y: 0 }}
+                              transition={{ delay: 0.3 + i * 0.05 }}
+                              className="group inline-flex items-center rounded-full border border-white/[.09] bg-white/[.03] text-sm text-paper/65 transition-colors hover:border-white/20"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => search(s)}
+                                className="inline-flex items-center gap-2 py-1.5 pl-3 pr-1 transition-colors hover:text-paper"
+                              >
+                                <History size={13} className="text-paper/35" />
+                                {s}
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Remove “${s}” from recent searches`}
+                                onClick={() => forgetSearch(s)}
+                                className="mr-1 grid size-6 place-items-center rounded-full text-paper/30 transition-colors hover:bg-white/[.08] hover:text-paper"
+                              >
+                                <X size={12} />
+                              </button>
+                            </motion.span>
+                          ))
+                        : SUGGESTIONS.map((s, i) => (
+                            <motion.button
+                              key={s}
+                              type="button"
+                              initial={{ opacity: 0, y: 6 }}
+                              animate={{ opacity: 1, y: 0 }}
+                              transition={{ delay: 0.3 + i * 0.05 }}
+                              whileHover={{ y: -2 }}
+                              onClick={() => search(s)}
+                              className="rounded-full border border-white/[.09] bg-white/[.03] px-3.5 py-1.5 text-sm text-paper/65 transition-colors hover:border-white/20 hover:text-paper"
+                            >
+                              {s}
+                            </motion.button>
+                          ))}
                     </motion.div>
                   )}
                 </motion.div>
+
+                {!results && !loading && recent.songs.length > 0 && (
+                  <section
+                    {...rise(0.4)}
+                    aria-label="Recently opened"
+                    className="mx-auto mt-16 max-w-5xl"
+                  >
+                    <div className="flex items-center justify-between">
+                      <p className="label-mono">Recently opened</p>
+                      <button
+                        type="button"
+                        onClick={clearRecent}
+                        className="text-xs text-paper/40 transition-colors hover:text-paper"
+                      >
+                        Clear history
+                      </button>
+                    </div>
+                    <ul className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                      {recent.songs.map((s) => {
+                        const k = songKey(s);
+                        return (
+                          <li key={k}>
+                            <button
+                              type="button"
+                              onClick={() => openSong(s)}
+                              title={`${s.title} · ${s.artist}`}
+                              className="group flex w-full items-center gap-3 rounded-xl border border-white/[.07] bg-white/[.02] p-2 pr-3 text-left transition-colors duration-300 hover:border-white/[.16] hover:bg-white/[.05]"
+                            >
+                              <div
+                                ref={(el) => {
+                                  if (el) covers.current.set(k, el);
+                                  else covers.current.delete(k);
+                                }}
+                                style={{ borderRadius: 8 }}
+                                className="size-12 shrink-0 overflow-hidden bg-white/[.05]"
+                              >
+                                {s.artwork && (
+                                  <img
+                                    src={s.artwork}
+                                    alt=""
+                                    loading="lazy"
+                                    className="size-full object-cover"
+                                  />
+                                )}
+                              </div>
+                              <span className="min-w-0">
+                                <span className="block truncate text-sm text-paper/90">
+                                  {splitTitle(s.title).main}
+                                </span>
+                                <span className="block truncate text-xs text-paper/45">
+                                  {s.artist}
+                                </span>
+                              </span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </section>
+                )}
 
                 {loading && !results && (
                   <ul

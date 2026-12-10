@@ -12,6 +12,7 @@ import {
   Mic2,
   Music2,
   Piano,
+  Play,
   RefreshCw,
   Sparkles,
   Upload,
@@ -24,7 +25,7 @@ import { btn } from "../../lib/styles";
 import { alpha, formatBytes, formatTime, genreColor, genres } from "../../lib/sonoscope";
 import { fadeUp, press, stagger } from "../../lib/motion";
 import { usePreferences } from "../../lib/preferences";
-import { GENRE_LABEL } from "../../lib/analyze-api";
+import { DEMO_ID, DEMO_SONG, GENRE_LABEL } from "../../lib/analyze-api";
 import { detectGenre, genreExcerpts, type GenreGuess } from "../../lib/song-api";
 import { remaining, useBilling } from "../../lib/billing-api";
 import { useAuth } from "../../lib/auth-context";
@@ -629,6 +630,27 @@ export default function UploadPage() {
                   </motion.p>
                 )}
               </AnimatePresence>
+              {!file && (
+                <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 text-sm text-paper/45">
+                  <span>No track handy?</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      track("demo_opened", { genre });
+                      navigate(`/result/${DEMO_ID}`, { state: { genre: "Hip-Hop" } });
+                    }}
+                    className="group inline-flex items-center gap-2 rounded-full border border-white/[.12] bg-white/[.03] py-1.5 pl-2 pr-3.5 text-paper/80 transition-colors hover:border-white/[.22] hover:bg-white/[.06] hover:text-paper"
+                  >
+                    <span className="grid size-6 place-items-center rounded-full bg-mint/15 text-mint transition-colors group-hover:bg-mint/25">
+                      <Play size={11} fill="currentColor" className="translate-x-px" />
+                    </span>
+                    See it on a sample song
+                  </button>
+                  <span className="text-paper/35">
+                    “{DEMO_SONG.title}”, a royalty-free boom-bap beat · opens instantly, free
+                  </span>
+                </div>
+              )}
             </motion.div>
           </motion.div>
 
