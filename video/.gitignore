@@ -1,2 +1,11 @@
 node_modules
 out
+
+# Generated media (recreate with capture/ scripts)
+public/clips/
+public/shots/
+public/music-options/*
+!public/music-options/LICENSE.md
+public/*.mp3
+public/*.wav
+capture/tracks/*.mp3

@@ -41,8 +41,8 @@ type LoopResult = {
 
 type Job = {
   id: string
-  /** Who started it: only they can cancel it. */
-  userId: string
+  /** Who started it: only they can cancel it. null: a free trial, not signed in. */
+  userId: string | null
   status: JobStatus
   stage: string
   stageLabel: string
@@ -72,7 +72,7 @@ export async function resetWorkDir() {
 }
 
 export async function startJob(opts: {
-  userId: string
+  userId: string | null
   data: Buffer
   fileName: string
   genre: Genre

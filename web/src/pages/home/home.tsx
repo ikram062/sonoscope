@@ -155,7 +155,10 @@ function Hero() {
             </a>
           </motion.div>
           <motion.p variants={fadeUp} className="mt-6 text-sm text-paper/40">
-            Free to start · WAV, MP3, AIFF, FLAC · About a minute per track
+            First analysis free, no account · WAV, MP3, AIFF, FLAC ·{" "}
+            <Link to="/tools/bpm-key" className="underline-offset-4 hover:text-paper/70 hover:underline">
+              Free BPM &amp; key finder
+            </Link>
           </motion.p>
         </motion.div>
 

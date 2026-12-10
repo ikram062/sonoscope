@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion, useAnimate, useAnimationFrame, useMotionValue } from "motion/react";
 import Tooltip from "@mui/material/Tooltip";
 import {
@@ -12,6 +12,7 @@ import {
   Mic2,
   Music2,
   Piano,
+  Play,
   RefreshCw,
   Sparkles,
   Upload,
@@ -24,9 +25,14 @@ import { btn } from "../../lib/styles";
 import { alpha, formatBytes, formatTime, genreColor, genres } from "../../lib/sonoscope";
 import { fadeUp, press, stagger } from "../../lib/motion";
 import { usePreferences } from "../../lib/preferences";
-import { GENRE_LABEL } from "../../lib/analyze-api";
+import { DEMO_ID, DEMO_SONG, GENRE_LABEL } from "../../lib/analyze-api";
 import { detectGenre, genreExcerpts, type GenreGuess } from "../../lib/song-api";
 import { remaining, useBilling } from "../../lib/billing-api";
+import { useAuth } from "../../lib/auth-context";
+import { trialUsed } from "../../lib/trial";
+import { SongSearch } from "../../components/song-search";
+import type { SongHit } from "../../lib/lyrics-api";
+import { track } from "../../lib/analytics";
 
 const genreMeta: Record<string, { hint: string; icon: typeof Drum }> = {
   "Hip-Hop": { hint: "Drum breaks & chops", icon: Drum },
@@ -194,10 +200,18 @@ function LoadingWave() {
   );
 }
 
+/** Shorter than this, a file may not hold the 5+ full bars the loop finder needs. */
+const SHORT_SECONDS = 20;
+
 export default function UploadPage() {
   const navigate = useNavigate();
   const { prefs } = usePreferences();
-  const [genre, setGenre] = useState(prefs.defaultGenre);
+  // A song chosen on the Song Search page arrives picked, with its genre selected.
+  const fromSearch = (useLocation().state as { song?: SongHit } | null)?.song ?? null;
+  const searchGenre = fromSearch?.appGenre ? GENRE_LABEL[fromSearch.appGenre] : null;
+  const [genre, setGenre] = useState(() =>
+    searchGenre && genres.includes(searchGenre) ? searchGenre : prefs.defaultGenre,
+  );
   const [file, setFile] = useState<File | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [drag, setDrag] = useState(false);
@@ -313,7 +327,16 @@ export default function UploadPage() {
   const analyze = () => {
     if (!file) return;
     audio.current?.pause();
-    navigate("/processing", { state: { genre, fileName: file.name, duration, bars, file } });
+    navigate("/processing", {
+      state: {
+        genre,
+        fileName: file.name,
+        duration,
+        bars,
+        file,
+        ...(pickedSong ? { songQuery: `${pickedSong.artist} - ${pickedSong.title}` } : {}),
+      },
+    });
   };
 
   // This month's sample finds: a count by the button, and the plans when none are left.
@@ -322,6 +345,19 @@ export default function UploadPage() {
   const left = finds ? remaining(finds) : null;
   const outOfFinds = left === 0;
   const resets = billing ? new Date(billing.resetsAt).toLocaleDateString(undefined, { month: "long", day: "numeric" }) : "";
+
+  // Signed out: one free analysis; once it's used, the button offers an account instead.
+  const visitor = useAuth().status === "signed-out";
+  const [trialDone] = useState(trialUsed);
+  const needsAccount = visitor && trialDone;
+
+  // A song picked in the search: its page shows above, and its genre is preselected.
+  const [pickedSong, setPickedSong] = useState<SongHit | null>(fromSearch);
+  const pickSong = (s: SongHit | null) => {
+    setPickedSong(s);
+    const label = s?.appGenre ? GENRE_LABEL[s.appGenre] : null;
+    if (label && genres.includes(label)) setGenre(label);
+  };
 
   const ready = !!file && !decoding;
   const heard = detect?.status === "done" && detect.result.genre ? GENRE_LABEL[detect.result.genre] : null;
@@ -343,6 +379,27 @@ export default function UploadPage() {
           <motion.p variants={fadeUp} className="mt-4 max-w-lg leading-7 text-paper/55">
             Pick a direction so Sonoscope knows what to listen for, then add your track.
           </motion.p>
+          {visitor && (
+            <motion.p variants={fadeUp} className="mt-3 text-sm text-paper/45">
+              {needsAccount ? (
+                <>
+                  You've used your free analysis.{" "}
+                  <Link to="/sign-up" state={{ from: "/upload" }} className="text-mint hover:underline">
+                    Create a free account
+                  </Link>{" "}
+                  to keep going.
+                </>
+              ) : (
+                <>
+                  <span className="text-mint">Your first analysis is free.</span> No account needed.
+                </>
+              )}
+            </motion.p>
+          )}
+        </motion.div>
+
+        <motion.div variants={fadeUp} className={`mt-9 ${pickedSong ? "" : "max-w-2xl"}`}>
+          <SongSearch picked={pickedSong} onPick={pickSong} />
         </motion.div>
 
         <div className="mt-12 grid gap-10 lg:grid-cols-[minmax(0,1fr)_340px] lg:gap-12">
@@ -497,6 +554,14 @@ export default function UploadPage() {
                         )}
                       </AnimatePresence>
                     </div>
+                    {duration > 0 && duration < SHORT_SECONDS && (
+                      <p className="mt-3 flex items-start gap-2 rounded-xl border border-amber-300/20 bg-amber-300/[.06] px-3.5 py-2.5 text-xs leading-5 text-amber-100/80">
+                        <CircleAlert size={14} className="mt-0.5 shrink-0 text-amber-300" />
+                        This file is only {Math.round(duration)} seconds long. Sonoscope picks a 4- or 8-bar loop out of a
+                        longer stretch of music, so an exported loop or a very short clip may be too short to analyze. The
+                        whole song works best.
+                      </p>
+                    )}
                     <GenreDetect detect={detect} genre={genre} onUse={pick} />
                     {url && (
                       <audio
@@ -576,6 +641,27 @@ export default function UploadPage() {
                   </motion.p>
                 )}
               </AnimatePresence>
+              {!file && (
+                <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 text-sm text-paper/45">
+                  <span>No track handy?</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      track("demo_opened", { genre });
+                      navigate(`/result/${DEMO_ID}`, { state: { genre: "Hip-Hop" } });
+                    }}
+                    className="group inline-flex items-center gap-2 rounded-full border border-white/[.12] bg-white/[.03] py-1.5 pl-2 pr-3.5 text-paper/80 transition-colors hover:border-white/[.22] hover:bg-white/[.06] hover:text-paper"
+                  >
+                    <span className="grid size-6 place-items-center rounded-full bg-mint/15 text-mint transition-colors group-hover:bg-mint/25">
+                      <Play size={11} fill="currentColor" className="translate-x-px" />
+                    </span>
+                    See it on a sample song
+                  </button>
+                  <span className="text-paper/35">
+                    “{DEMO_SONG.title}”, a royalty-free boom-bap beat · opens instantly, free
+                  </span>
+                </div>
+              )}
             </motion.div>
           </motion.div>
 
@@ -617,7 +703,16 @@ export default function UploadPage() {
               </Link>
             </Tooltip>
           )}
-          {outOfFinds ? (
+          {needsAccount ? (
+            <Link
+              to="/sign-up"
+              state={{ from: "/upload" }}
+              onClick={() => track("signup_prompted", { from: "upload" })}
+              className={`${btn.primary} w-full sm:w-auto`}
+            >
+              Create a free account <ArrowRight size={16} />
+            </Link>
+          ) : outOfFinds ? (
             <Link to="/pricing" className={`${btn.primary} w-full sm:w-auto`}>
               <Sparkles size={15} /> Get more sample finds
             </Link>

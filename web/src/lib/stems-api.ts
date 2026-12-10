@@ -1,5 +1,6 @@
 /** Client for the stem separation API (server/src/routes/stems.routes.ts). */
 
+import { track } from "./analytics";
 import { authFetch } from "./api";
 
 export const STEM_KEYS = ["vocals", "drums", "bass", "guitar", "piano", "other"] as const;
@@ -54,6 +55,7 @@ async function parse<T>(res: Response): Promise<T> {
 }
 
 export async function startSeparation(file: File, opts: { clipSeconds: number | null; device: string }) {
+  track("stems_started", { clipSeconds: opts.clipSeconds, mb: Math.round(file.size / 1e6) });
   const q = new URLSearchParams({ device: opts.device });
   if (opts.clipSeconds) q.set("clip", String(opts.clipSeconds));
   const res = await authFetch(`/api/stems?${q}`, {

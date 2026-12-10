@@ -9,6 +9,13 @@ import 'dotenv/config'
 
 const app = express()
 
+// Behind a proxy or load balancer (TRUST_PROXY=1, or its address), req.ip is the visitor's
+// own address: the free trial counts visitors by it.
+if (process.env.TRUST_PROXY) {
+  const v = process.env.TRUST_PROXY
+  app.set('trust proxy', /^\d+$/.test(v) ? Number(v) : v === 'true' ? true : v)
+}
+
 app.use(helmet())
 // Stripe signs the raw body: this must come before express.json().
 app.use('/api/billing/webhook', webhook)

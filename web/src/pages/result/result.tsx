@@ -64,6 +64,8 @@ import {
   downbeatsOf,
   getAnalysis,
   rescoreAnalysis,
+  DEMO_ID,
+  DEMO_SONG,
   scaleGrid,
   type AnalyzeJob,
   type Factor,
@@ -72,11 +74,16 @@ import {
 } from "../../lib/analyze-api";
 import { STEM_KEYS, type StemKey } from "../../lib/stems-api";
 import { useStemPlayer } from "../../lib/use-stem-player";
+import { MidiButton } from "../../components/midi-button";
 import { deleteLoop, getLoop, saveLoop, type LoopDetails, type SavedLoop } from "../../lib/library-api";
 import { getSongInfo, type SongInfo } from "../../lib/song-api";
+import { alignLyrics, getLyrics, type Lyrics } from "../../lib/lyrics-api";
+import { LyricsView } from "../../components/lyrics";
 import { SEAM_JUMP, SEAM_SMOOTH } from "../../lib/seam";
 import { ApiError } from "../../lib/api";
 import { refreshBilling, useBilling } from "../../lib/billing-api";
+import { useAuth } from "../../lib/auth-context";
+import { track as trackEvent } from "../../lib/analytics";
 
 /** "Vocals" (UI label) → "vocals" (API/player key). */
 const stemKey = (label: string) => label.toLowerCase() as StemKey;
@@ -797,6 +804,8 @@ export default function ResultPage() {
   const libIndex = saved ? fakeLibrary.indexOf(saved) : 0;
   // Demo loops (library + "sonoscope-demo") are simulated; anything else is a real analysis job.
   const live = !saved && id !== "sonoscope-demo";
+  // The upload page's demo song: a real analysis, served as static files.
+  const demo = id === DEMO_ID;
 
   const [job, setJob] = useState<AnalyzeJob | null>(null);
   const [stored, setStored] = useState<SavedLoop | null>(null);
@@ -805,7 +814,9 @@ export default function ResultPage() {
   const [showSteps, setShowSteps] = useState(false);
   // The plan: re-picking for another genre is paid; so is keeping a saved loop's stems.
   const plan = useBilling().billing;
-  const canRescore = plan?.features.rescore ?? true;
+  // A visitor's free analysis: everything to hear and tweak; saving and re-picking need an account.
+  const visitor = useAuth().status === "signed-out";
+  const canRescore = !visitor && (plan?.features.rescore ?? true);
   const keepsStems = plan?.features.savedStems ?? false;
   const [rescoreLocked, setRescoreLocked] = useState(false);
   useEffect(() => {
@@ -1034,7 +1045,12 @@ export default function ResultPage() {
     const v = pos.get();
     if (v < start || v > end) pos.set(start);
   }, [live, start, end, pos]);
+  const playedOnce = useRef(false);
   const togglePlay = () => {
+    if (!isPlaying && !playedOnce.current) {
+      playedOnce.current = true;
+      trackEvent("loop_played", { live, visitor });
+    }
     if (live) togglePlayer();
     else setPlaying((p) => !p);
     setSeeked(true);
@@ -1182,7 +1198,9 @@ export default function ResultPage() {
           storedSong?.locked && plan?.features.songStory
           ? `${storedSong.artist} - ${storedSong.title}`
           : null
-      : (job?.fileName ?? null);
+      : demo
+        ? null // the demo song isn't in the catalogue: nothing to look up
+        : (state.songQuery ?? job?.fileName ?? null);
   const songQ = songQuery ?? autoQuery;
   useEffect(() => {
     if (!songQ) return;
@@ -1197,9 +1215,39 @@ export default function ResultPage() {
   const song = songQ ? (songFound?.q === songQ ? songFound.song : null) : (stored?.details?.song ?? null);
   const songLoading = live && (songQ ? songFound?.q !== songQ : !!libraryId && !stored);
 
+  // The song's lyrics, following the track as it plays. Lyric databases time one
+  // release; the vocal stem says where the singing really is in this file.
+  const songDuration = result?.duration ?? null;
+  // Only for a sure match (artist and title, or a song the person looked up): lyrics of
+  // another song with the same title would be worse than none.
+  const sureSong = !!song && (song.match === "exact" || !!songQuery);
+  const lyricsKey = live && song && sureSong ? `${song.artist}|${song.title}|${songDuration ?? ""}` : null;
+  const [lyricsFound, setLyricsFound] = useState<{ key: string; lyrics: Lyrics | null } | null>(null);
+  const lyrics = lyricsKey && lyricsFound?.key === lyricsKey ? lyricsFound.lyrics : null;
+  useEffect(() => {
+    if (!lyricsKey || !song) return;
+    let alive = true;
+    getLyrics(song.title, song.artist, songDuration)
+      .then((l) => {
+        if (!alive) return;
+        setLyricsFound({ key: lyricsKey, lyrics: l });
+        if (l) trackEvent("lyrics_shown", { sync: l.sync });
+      })
+      .catch(() => alive && setLyricsFound({ key: lyricsKey, lyrics: null }));
+    return () => {
+      alive = false;
+    };
+  }, [lyricsKey, song, songDuration]);
+  const vocals = player.ready ? player.bufferOf("vocals") : null;
+  const lyricsOffset = useMemo(
+    () => (lyrics?.lines && vocals ? alignLyrics(lyrics.lines, vocals) : 0),
+    [lyrics, vocals],
+  );
+
   const rescore = (g: string) => {
     if (!live) return setGenre(g);
     if (rescoring || g === genre) return;
+    if (demo) return setToast("Re-picking needs your own track: upload one to try it");
     if (!canRescore) return setRescoreLocked(true);
     setRescoring(true);
     rescoreAnalysis(id, g)
@@ -1266,6 +1314,11 @@ export default function ResultPage() {
   const saveToLibrary = async () => {
     if (!result || saving === "saving") return;
     if (isSaved) return navigate("/library");
+    if (visitor) {
+      // The job stays on the server for an hour: sign up, then land back here to save it.
+      trackEvent("signup_prompted", { from: "save" });
+      return navigate("/sign-up", { state: { from: basePath } });
+    }
     const region = { start: (start / 100) * result.duration, end: (end / 100) * result.duration };
     const sample = player.exportWav(region, gains, barsCount * 4);
     if (!sample) return;
@@ -1313,6 +1366,7 @@ export default function ResultPage() {
         { details, original: originalWav },
       );
       setSavedKey(sampleKey);
+      trackEvent("loop_saved", { genre, bars: barsCount, edited: modified });
       void refreshBilling();
       setSaving("idle");
       setToast("Saved to your library");
@@ -1431,7 +1485,9 @@ export default function ResultPage() {
                       ? "Loop editor"
                       : libraryId
                         ? `In your library${stored ? ` · saved ${ago(stored.createdAt)}` : ""}`
-                        : "Analysis complete"}
+                        : demo
+                          ? "Demo analysis"
+                          : "Analysis complete"}
                   </Eyebrow>
                 </motion.div>
               </AnimatePresence>
@@ -1467,6 +1523,14 @@ export default function ResultPage() {
               </span>
               {showSeam && <SeamBadge ratio={seamNow} />}
             </motion.div>
+            {demo && !edit && (
+              <motion.p variants={fadeUp} className="mt-3 text-sm text-paper/45">
+                A demo on “{DEMO_SONG.title}” by {DEMO_SONG.artist} ({DEMO_SONG.source}).{" "}
+                <Link to="/upload" className="text-mint hover:underline">
+                  Try it on your own track
+                </Link>
+              </motion.p>
+            )}
           </div>
 
           <motion.div variants={fadeUp} className="flex items-center gap-4">
@@ -1792,8 +1856,12 @@ export default function ResultPage() {
                   >
                     <span className="block pt-3.5">
                       Asking the AI to pick again for another genre comes with Music Lover and Producer.{" "}
-                      <Link to="/pricing" className="text-orchid hover:underline">
-                        See plans
+                      <Link
+                        to={visitor ? "/sign-up" : "/pricing"}
+                        state={visitor ? { from: basePath } : undefined}
+                        className="text-orchid hover:underline"
+                      >
+                        {visitor ? "Create an account" : "See plans"}
                       </Link>
                     </span>
                   </motion.p>
@@ -1867,6 +1935,22 @@ export default function ResultPage() {
                         <Meter level={meters[s]} color={c} />
                       </div>
                     </motion.div>
+                    {stemKey(s) === "drums" || !player.tracks.some((t) => t.key === stemKey(s)) ? (
+                      <span aria-hidden className="size-8 shrink-0" />
+                    ) : (
+                      <MidiButton
+                        stem={stemKey(s)}
+                        ready={player.ready}
+                        buffer={() => player.bufferOf(stemKey(s))}
+                        // The loop as it's set now; a saved loop's audio starts at the loop.
+                        start={(start / 100) * track.duration - (stored?.start ?? 0)}
+                        end={(end / 100) * track.duration - (stored?.start ?? 0)}
+                        bpm={Math.round(bpm * 10) / 10}
+                        fileName={`${track.title.replace(/\.[^.]+$/, "")} - ${stemKey(s)} - ${barsCount}-bar loop`}
+                        where="loop"
+                        onResult={setToast}
+                      />
+                    )}
                     <Tooltip title={isMuted ? "Unmute" : "Mute"}>
                       <motion.button
                         type="button"
@@ -1916,7 +2000,22 @@ export default function ResultPage() {
           </motion.div>
         </motion.div>
 
-        {live && <SongCard song={song} loading={songLoading} onSearch={setSongQuery} />}
+        {live && !demo && <SongCard song={song} loading={songLoading} onSearch={setSongQuery} />}
+        {live && lyrics && result && (
+          <motion.div variants={fadeUp} initial="hidden" animate="show" className="mt-6">
+            <LyricsView
+              lyrics={lyrics}
+              getTime={player.position}
+              playing={player.isPlaying}
+              offset={lyricsOffset}
+              loop={[(start / 100) * result.duration, (end / 100) * result.duration]}
+              onSeek={(t) => player.seek(t)}
+              artwork={song?.artwork}
+              className="h-[460px]"
+              note={lyrics.lines ? (lyricsOffset ? "Lined up with your track" : "Synced") : null}
+            />
+          </motion.div>
+        )}
       </section>
 
       <ActionBar>
@@ -2042,7 +2141,7 @@ export default function ResultPage() {
                     </>
                   ) : (
                     <>
-                      <Save size={16} /> {saving === "error" ? "Try again" : "Save to library"}
+                      <Save size={16} /> {saving === "error" ? "Try again" : visitor ? "Sign up to save" : "Save to library"}
                     </>
                   )}
                 </motion.span>

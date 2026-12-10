@@ -72,12 +72,36 @@ function refresh(): Promise<boolean> {
   return refreshing;
 }
 
+/** When the access token expires (ms since epoch), from its JWT payload; null if unreadable. */
+function expiresAt(token: string): number | null {
+  try {
+    const part = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    const exp = (JSON.parse(atob(part)) as { exp?: number }).exp;
+    return typeof exp === "number" ? exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The session's tokens, refreshed first when the access token is about to expire: the
+ * request then goes out with a valid one instead of failing with a 403 (which the
+ * browser logs as an error) and being retried.
+ */
+async function freshTokens(): Promise<Tokens | null> {
+  const tokens = session.get();
+  if (!tokens) return null;
+  const exp = expiresAt(tokens.accessToken);
+  if (exp !== null && exp - Date.now() < 30_000) await refresh();
+  return session.get();
+}
+
 /**
  * fetch() with the session's access token, refreshed once if it has expired.
  * For requests api() can't make: raw uploads whose replies aren't { data }.
  */
 export async function authFetch(url: string, init: RequestInit = {}, retry = true): Promise<Response> {
-  const tokens = session.get();
+  const tokens = await freshTokens();
   const headers = new Headers(init.headers);
   if (tokens) headers.set("Authorization", `Bearer ${tokens.accessToken}`);
   const res = await fetch(url, { ...init, headers });
@@ -89,7 +113,7 @@ type Options = { method?: string; body?: unknown; auth?: boolean };
 
 /** Calls /api<path> and returns the response's `data`. Throws ApiError. */
 export async function api<T>(path: string, { method = "GET", body, auth = true }: Options = {}, retry = true): Promise<T> {
-  const tokens = auth ? session.get() : null;
+  const tokens = auth ? await freshTokens() : null;
   let res: Response;
   // FormData sets its own multipart Content-Type (with the boundary); a Blob is sent as is.
   const raw = body instanceof FormData || body instanceof Blob;
