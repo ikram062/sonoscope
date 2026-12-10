@@ -2,6 +2,7 @@ import { useEffect, type ReactNode } from "react";
 import { Route, Routes, useLocation } from "react-router-dom";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { Frame } from "./components/shell";
+import { NowPlayingProvider } from "./components/now-playing";
 import { AuthProvider, RequireAuth } from "./components/auth";
 import { page } from "./lib/motion";
 import HomePage from "./pages/home/home";
@@ -64,9 +65,11 @@ export default function SonoscopeApp() {
   return (
     <MotionConfig reducedMotion={prefs.reduceMotion ? "always" : "user"}>
       <AuthProvider>
-        <Frame>
-          <AnimatedRoutes />
-        </Frame>
+        <NowPlayingProvider>
+          <Frame>
+            <AnimatedRoutes />
+          </Frame>
+        </NowPlayingProvider>
       </AuthProvider>
     </MotionConfig>
   );

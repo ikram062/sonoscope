@@ -16,6 +16,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { Logo } from "./brand/logo";
 import { AccountActions } from "./auth";
 import { Atmosphere } from "./fx/atmosphere";
+import { NowPlayingBackdrop, NowPlayingPill } from "./now-playing";
 
 const tabs = [
   {
@@ -351,8 +352,11 @@ export function Frame({ children }: { children: ReactNode }) {
   return (
     <main className="relative min-h-screen overflow-x-clip bg-ink text-paper">
       <Atmosphere />
+      {/* The playing song's cover behind every page (and its mini player). */}
+      <NowPlayingBackdrop />
       <Nav />
       <div className="relative pt-16">{children}</div>
+      <NowPlayingPill />
     </main>
   );
 }

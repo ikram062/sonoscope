@@ -49,6 +49,11 @@ import { fadeUp, stagger } from "../../lib/motion";
 import { spectrumGradient } from "../../lib/sonoscope";
 import { track } from "../../lib/analytics";
 import { approach, useFrame } from "../../lib/use-frame";
+import {
+  useBackdrop,
+  useNowPlaying,
+  type NowPlaying,
+} from "../../lib/now-playing";
 
 /**
  * Song Search: any song's cover, a 30 s preview, its story, credits, sample history
@@ -138,146 +143,6 @@ const rise = (delay: number) => ({
   },
 });
 
-/** Moves a media element to `at` seconds, now or once it knows its length. */
-function seekTo(el: HTMLMediaElement, at: number) {
-  if (el.readyState >= 1) el.currentTime = at;
-  else
-    el.addEventListener("loadedmetadata", () => (el.currentTime = at), {
-      once: true,
-    });
-}
-
-/** The 30 s preview, with an analyser for the bars that move with it. */
-function usePreview() {
-  const audio = useRef<HTMLAudioElement | null>(null);
-  const loaded = useRef<string | null>(null); // the url in `audio`
-  const ctx = useRef<AudioContext | null>(null);
-  const analyser = useRef<AnalyserNode | null>(null);
-  const [playing, setPlaying] = useState<string | null>(null);
-  const [clock, setClock] = useState({ url: "", t: 0, d: 30 });
-
-  useEffect(
-    () => () => {
-      audio.current?.pause();
-      void ctx.current?.close();
-    },
-    [],
-  );
-
-  const stop = useCallback(() => {
-    audio.current?.pause();
-    setPlaying(null);
-  }, []);
-
-  /** Plays `url` from `at` seconds (or from where it was paused, when it's the one loaded). */
-  const play = useCallback((url: string, at?: number) => {
-    let a = audio.current;
-    if (!a || loaded.current !== url) {
-      a?.pause();
-      a = new Audio();
-      a.crossOrigin = "anonymous"; // Apple serves previews with CORS: the analyser can read them
-      a.preload = "auto";
-      a.src = url;
-      const el = a;
-      el.ontimeupdate = () =>
-        setClock({ url, t: el.currentTime, d: el.duration || 30 });
-      el.onended = () => setPlaying(null);
-      try {
-        ctx.current ??= new AudioContext();
-        const node = ctx.current.createAnalyser();
-        node.fftSize = 512;
-        node.smoothingTimeConstant = 0.5; // bars and beat are eased in JS
-        ctx.current.createMediaElementSource(el).connect(node);
-        node.connect(ctx.current.destination);
-        analyser.current = node;
-      } catch {
-        analyser.current = null; // plays without bars
-      }
-      audio.current = el;
-      loaded.current = url;
-      setClock({ url, t: at ?? 0, d: 30 });
-    }
-    const el = a;
-    if (at !== undefined) seekTo(el, at);
-    void ctx.current?.resume();
-    setPlaying(url);
-    void el.play().then(
-      () => track("song_preview_played"),
-      () => setPlaying(null),
-    );
-  }, []);
-
-  const toggle = useCallback(
-    (url: string) => (playing === url ? stop() : play(url)),
-    [playing, play, stop],
-  );
-
-  /** Where `url` is (seconds), live from the element; null when it isn't the one loaded. */
-  const timeOf = useCallback(
-    (url: string) =>
-      audio.current && loaded.current === url
-        ? audio.current.currentTime
-        : null,
-    [],
-  );
-
-  /** Levels 0–1 for `n` bars, low to high (each bar averages its band of the spectrum). */
-  const levels = useCallback((n: number) => {
-    const node = analyser.current;
-    if (!node) return null;
-    const bins = new Uint8Array(node.frequencyBinCount);
-    node.getByteFrequencyData(bins);
-    const top = bins.length * 0.7;
-    return Array.from({ length: n }, (_, i) => {
-      const lo = Math.floor((i / n) ** 1.6 * top) + 1;
-      const hi = Math.max(lo + 1, Math.floor(((i + 1) / n) ** 1.6 * top) + 1);
-      let sum = 0;
-      for (let k = lo; k < hi; k++) sum += bins[k];
-      return sum / (hi - lo) / 255;
-    });
-  }, []);
-
-  /**
-   * The beat, 0–1: how far the low end (≈90–350 Hz) is above its recent average, so
-   * kicks stand out in quiet and loud songs alike. 0 when nothing plays. Raw: ease it.
-   */
-  const bassAvg = useRef(0.4);
-  const beat = useCallback((dt: number) => {
-    const node = analyser.current;
-    const a = audio.current;
-    if (!node || !a || a.paused) return 0;
-    const bins = new Uint8Array(node.frequencyBinCount);
-    node.getByteFrequencyData(bins);
-    const bass = (bins[1] + bins[2] + bins[3] + bins[4]) / (4 * 255);
-    const kick = Math.max(0, bass - bassAvg.current - 0.015) * 9; // the jump above the recent level
-    bassAvg.current = approach(bassAvg.current, bass, dt, 700);
-    return Math.max(0, Math.min(1, kick + bass ** 4 * 0.08));
-  }, []);
-
-  /** How far through `url` it is, 0–1, live from the element (0 when it isn't loaded). */
-  const fraction = useCallback((url: string) => {
-    const a = audio.current;
-    return a && loaded.current === url && a.duration
-      ? a.currentTime / a.duration
-      : 0;
-  }, []);
-
-  /** Seconds played and length of `url`, for the player (0 when it isn't loaded). */
-  const position = (url: string) =>
-    clock.url === url ? { t: clock.t, d: clock.d } : { t: 0, d: 30 };
-
-  return {
-    playing,
-    toggle,
-    play,
-    stop,
-    levels,
-    beat,
-    fraction,
-    timeOf,
-    position,
-  };
-}
 
 /**
  * Splits a catalogue title into what to show big and what to show small:
@@ -323,7 +188,7 @@ function titleSize(t: string) {
 const mmss = (t: number) =>
   `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
 
-type Preview = ReturnType<typeof usePreview>;
+type Preview = NowPlaying;
 
 /** Play and pause swapping with a little turn, rather than a hard cut. */
 function PlayPause({ on, size }: { on: boolean; size: number }) {
@@ -496,7 +361,7 @@ function ResultCard({
               aria-label={on ? "Pause preview" : "Play preview"}
               onClick={(e) => {
                 e.stopPropagation();
-                preview.toggle(song.preview!);
+                preview.toggle(song.preview!, song);
               }}
               className={`absolute bottom-2.5 right-2.5 grid size-10 place-items-center rounded-full bg-paper text-ink shadow-lg transition-opacity duration-300 ${on ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"}`}
             >
@@ -564,7 +429,7 @@ function SongDetail({
   song: SongHit;
   preview: Preview;
   onBack: () => void;
-  coverRef: React.Ref<HTMLDivElement>;
+  coverRef: React.RefObject<HTMLDivElement | null>;
   query: string;
   onSearch: (v: string) => void;
 }) {
@@ -656,7 +521,7 @@ function SongDetail({
     if (!url) return;
     setDriver("preview");
     if (clockRunning) pauseClock();
-    togglePreview(url);
+    togglePreview(url, song);
   };
 
   // A tapped line: inside the preview, the preview jumps there; outside, read along.
@@ -664,7 +529,7 @@ function SongDetail({
     if (synced && t >= offset! && t < offset! + pos.d - 0.5) {
       setDriver("preview");
       if (clockRunning) pauseClock();
-      playAt(url!, t - offset!);
+      playAt(url!, t - offset!, song);
     } else {
       setDriver("clock");
       stopPreview();
@@ -681,11 +546,12 @@ function SongDetail({
   const knob = useRef<HTMLSpanElement>(null);
   const clockText = useRef<HTMLSpanElement>(null);
   const motionState = useRef({ beat: 0, angle: 0, speed: 0 });
-  const { beat: beatNow, fraction } = preview;
+  const { fraction, signal } = preview;
+  // The cover behind the whole app while this page is open (see NowPlayingLayer).
+  useBackdrop(song.artwork, coverRef);
   useFrame((dt) => {
     const m = motionState.current;
-    const b = on ? beatNow(dt) : 0;
-    m.beat = approach(m.beat, b, dt, b > m.beat ? 40 : 220);
+    m.beat = on ? signal.current.kick : approach(m.beat, 0, dt, 220);
     stage.current?.style.setProperty("--beat", m.beat.toFixed(3));
     m.speed = approach(m.speed, on ? 112.5 : 0, dt, on ? 500 : 900); // deg/s: 3.2 s a turn
     m.angle = (m.angle + (m.speed * dt) / 1000) % 360;
@@ -716,34 +582,6 @@ function SongDetail({
 
   return (
     <div ref={stage} className="relative [--beat:0]">
-      {/* The cover's colours, drifting slowly behind everything, breathing a little with the beat. */}
-      {song.artwork && (
-        <motion.div
-          aria-hidden
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ duration: 1.2, ease: EASE }}
-          className="pointer-events-none absolute -inset-x-20 -top-40 h-[640px]"
-        >
-          <div
-            className="size-full"
-            style={{ opacity: "calc(.28 + var(--beat) * .12)" }}
-          >
-            <motion.div
-              className="relative size-full"
-              animate={{ scale: [1.05, 1.15, 1.05], rotate: [0, 4, 0] }}
-              transition={{ duration: 24, repeat: Infinity, ease: "easeInOut" }}
-            >
-              {/* Blurred small and scaled up: the same look as a 90 px blur at a fraction of the cost. */}
-              <div
-                className="absolute left-1/2 top-1/2 h-[10%] w-[10%] -translate-x-1/2 -translate-y-1/2 scale-[10] bg-cover bg-center blur-[9px] saturate-150"
-                style={{ backgroundImage: `url(${song.artwork})` }}
-              />
-            </motion.div>
-          </div>
-        </motion.div>
-      )}
-
       <div className="relative">
         {/* Back to the results, and a search bar: typing in it goes straight back to them. */}
         <div {...rise(0.12)} className="flex items-center gap-3">
@@ -1219,7 +1057,7 @@ export default function SongSearchPage() {
   const [found, setFound] = useState<{ q: string; songs: SongHit[] } | null>(
     null,
   );
-  const preview = usePreview();
+  const preview = useNowPlaying();
   const recent = useRecent();
   const query = q.trim();
   const loading = query.length >= 2 && found?.q !== query;
