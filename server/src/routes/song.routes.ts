@@ -100,8 +100,8 @@ router.post('/genre', express.raw({ type: () => true, limit: '16mb' }), async (r
   // How it sounds wins when the model is sure: catalogues file most songs as "Pop".
   const body = req.body as Buffer
   if (Buffer.isBuffer(body) && body.length >= 1000 && isPythonReady(GENRE_SCRIPT) && running < 2) {
-    running++
     const dir = await mkdtemp(path.join(os.tmpdir(), 'sonoscope-genre-'))
+    running++
     try {
       const file = path.join(dir, 'excerpts.wav')
       await writeFile(file, body)

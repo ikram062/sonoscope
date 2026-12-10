@@ -172,7 +172,7 @@ export async function rescoreAnalysis(id: string, genre: string) {
 }
 
 export function deleteAnalysis(id: string) {
-  return fetch(`/api/analyze/${id}`, { method: "DELETE", keepalive: true }).catch(() => undefined);
+  return authFetch(`/api/analyze/${id}`, { method: "DELETE", keepalive: true }).catch(() => undefined);
 }
 
 /** Rough wall time for the whole analysis on the M3 Pro CPU we benchmarked. */

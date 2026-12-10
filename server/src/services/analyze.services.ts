@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { PYTHON, acquireHeavyJob, isPythonReady as scriptReady, pythonScript, releaseHeavyJob } from './heavy-job.js'
+import { PYTHON, acquireHeavyJob, isPythonReady as scriptReady, killTree, pythonScript, releaseHeavyJob } from './heavy-job.js'
 import { STEM_NAMES } from './stems.services.js'
 
 // Runs the full analysis (stems/analyze.py: separate stems, find the best loop,
@@ -41,6 +41,8 @@ type LoopResult = {
 
 type Job = {
   id: string
+  /** Who started it: only they can cancel it. */
+  userId: string
   status: JobStatus
   stage: string
   stageLabel: string
@@ -70,6 +72,7 @@ export async function resetWorkDir() {
 }
 
 export async function startJob(opts: {
+  userId: string
   data: Buffer
   fileName: string
   genre: Genre
@@ -96,6 +99,7 @@ export async function startJob(opts: {
 
   const job: Job = {
     id,
+    userId: opts.userId,
     status: 'running',
     stage: 'queued',
     stageLabel: 'Starting',
@@ -147,7 +151,7 @@ export async function startJob(opts: {
     pending = lines.pop() ?? ''
     lines.forEach(handleLine)
   })
-  proc.stderr.on('data', (d) => (stderr += d))
+  proc.stderr.on('data', (d) => (stderr = (stderr + d).slice(-8000)))
   let ended = false
   const end = () => {
     if (ended) return
@@ -257,7 +261,7 @@ export function rescoreJob(id: string, genre: Genre): Promise<Job> {
     let stdout = ''
     let stderr = ''
     proc.stdout.on('data', (d) => (stdout += d))
-    proc.stderr.on('data', (d) => (stderr += d))
+    proc.stderr.on('data', (d) => (stderr = (stderr + d).slice(-8000)))
     proc.on('error', (err) => {
       job.rescoring = false
       reject(new RescoreError('SpawnError', err.message))
@@ -283,7 +287,7 @@ export function rescoreJob(id: string, genre: Genre): Promise<Job> {
 
 /** Stop every running job (server shutdown). analyze.py cleans up its own output on SIGTERM. */
 export function stopAllJobs() {
-  for (const job of jobs.values()) job.proc?.kill('SIGTERM')
+  for (const job of jobs.values()) killTree(job.proc)
 }
 
 export async function deleteJob(id: string) {
@@ -291,9 +295,7 @@ export async function deleteJob(id: string) {
   if (!job) return false
   jobs.delete(id)
   clearTimeout(job.expiry)
-  // analyze.py turns SIGTERM into a clean exit: separate.py kills Demucs and
-  // the partial output is removed. Then remove the whole job dir.
-  job.proc?.kill('SIGTERM')
-  await rm(job.dir, { recursive: true, force: true })
+  killTree(job.proc)
+  await rm(job.dir, { recursive: true, force: true, maxRetries: 5 })
   return true
 }

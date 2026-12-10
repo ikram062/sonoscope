@@ -15,9 +15,9 @@ async function main() {
     const email = `${name}@sonoscope.com`;
     const password = await bcrypt.hash(name, 10);
     await prisma.user.upsert({
-      where: { email },
+      where: { username: name },
       create: { email, username: name, password },
-      update: { username: name, password },
+      update: { email, password },
     });
     console.log(`${email.padEnd(22)} password: ${name}`);
   }

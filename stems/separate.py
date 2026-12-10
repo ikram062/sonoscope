@@ -101,7 +101,7 @@ def _probe(path: Path, timeout: float) -> tuple[float, int]:
         "-of", "json", str(path),
     ]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired as e:
         raise SeparationTimeoutError(f"ffprobe timed out on {path}") from e
     if proc.returncode != 0:
@@ -119,24 +119,32 @@ def _probe(path: Path, timeout: float) -> tuple[float, int]:
     return duration, sample_rate
 
 
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """Kill Demucs and its workers. Windows has no process groups: kill the process itself."""
+    if hasattr(os, "killpg"):
+        os.killpg(proc.pid, signal.SIGKILL)
+    else:
+        proc.kill()
+
+
 def _run(cmd: list[str], deadline: float, what: str, env: dict | None = None) -> None:
     """Run cmd, killing its whole process group if the deadline passes."""
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise SeparationTimeoutError(f"Timed out before {what} could start")
     proc = subprocess.Popen(
-        cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
         env=env, start_new_session=True,
     )
     try:
         _, stderr = proc.communicate(timeout=remaining)
     except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
+        _kill_tree(proc)
         proc.communicate()
         raise SeparationTimeoutError(f"{what} did not finish within the timeout") from None
     except BaseException:
         # Interrupted (Ctrl-C, SIGTERM): don't leave Demucs running on its own.
-        os.killpg(proc.pid, signal.SIGKILL)
+        _kill_tree(proc)
         proc.communicate()
         raise
     if proc.returncode != 0:

@@ -1,9 +1,5 @@
 import { Response } from "express";
 
-interface PaginationData {
-  // ikram later
-}
-
 export class ApiResponse {
   static success(
     res: Response,
@@ -29,20 +25,6 @@ export class ApiResponse {
     });
   }
 
-  static successWithPagination(
-    res: Response,
-    data: any[],
-    pagination: PaginationData,
-    message: string = "Success"
-  ): void {
-    res.status(200).json({
-      success: true,
-      message,
-      data,
-      pagination,
-    });
-  }
-
   static badRequest(
     res: Response,
     message: string = "Bad request",
@@ -57,20 +39,6 @@ export class ApiResponse {
 
   static unauthorized(res: Response, message: string = "Unauthorized"): void {
     res.status(401).json({
-      success: false,
-      message,
-    });
-  }
-
-  static forbidden(res: Response, message: string = "Forbidden"): void {
-    res.status(403).json({
-      success: false,
-      message,
-    });
-  }
-
-  static notFound(res: Response, message: string = "Not found"): void {
-    res.status(404).json({
       success: false,
       message,
     });
@@ -100,16 +68,6 @@ export class ApiResponse {
     message: string = "Internal server error"
   ): void {
     res.status(500).json({
-      success: false,
-      message,
-    });
-  }
-
-  static tooManyRequests(
-    res: Response,
-    message: string = "Too many requests"
-  ): void {
-    res.status(429).json({
       success: false,
       message,
     });

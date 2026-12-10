@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { PYTHON, acquireHeavyJob, isPythonReady as scriptReady, pythonScript, releaseHeavyJob } from './heavy-job.js'
+import { PYTHON, acquireHeavyJob, isPythonReady as scriptReady, killTree, pythonScript, releaseHeavyJob } from './heavy-job.js'
 
 // Runs the Python stem separator (stems/separate.py) as a background job.
 // Jobs live in memory and their files in the OS temp dir; both are dropped
@@ -21,6 +21,8 @@ export type JobStatus = 'running' | 'done' | 'error'
 
 type Job = {
   id: string
+  /** Who started it: only they can cancel it. */
+  userId: string
   status: JobStatus
   fileName: string
   clipSeconds: number | null
@@ -46,6 +48,7 @@ export async function resetWorkDir() {
 }
 
 export async function startJob(opts: {
+  userId: string
   data: Buffer
   fileName: string
   clipSeconds: number | null
@@ -71,6 +74,7 @@ export async function startJob(opts: {
 
   const job: Job = {
     id,
+    userId: opts.userId,
     status: 'running',
     fileName: opts.fileName,
     clipSeconds: opts.clipSeconds,
@@ -87,7 +91,7 @@ export async function startJob(opts: {
   let stdout = ''
   let stderr = ''
   proc.stdout.on('data', (d) => (stdout += d))
-  proc.stderr.on('data', (d) => (stderr += d))
+  proc.stderr.on('data', (d) => (stderr = (stderr + d).slice(-8000)))
   let ended = false
   const end = () => {
     if (ended) return
@@ -161,7 +165,7 @@ export function describeJob(job: Job) {
 
 /** Stop every running job (server shutdown). separate.py cleans up its own output on SIGTERM. */
 export function stopAllJobs() {
-  for (const job of jobs.values()) job.proc?.kill('SIGTERM')
+  for (const job of jobs.values()) killTree(job.proc)
 }
 
 export async function deleteJob(id: string) {
@@ -169,10 +173,7 @@ export async function deleteJob(id: string) {
   if (!job) return false
   jobs.delete(id)
   clearTimeout(job.expiry)
-  // separate.py kills Demucs and removes its temp files on SIGTERM.
-  // Windows has no SIGTERM: kill the whole tree (python + Demucs); rm below clears the files.
-  if (job.proc?.pid && process.platform === 'win32') spawn('taskkill', ['/pid', String(job.proc.pid), '/t', '/f'])
-  else job.proc?.kill('SIGTERM')
-  await rm(job.dir, { recursive: true, force: true })
+  killTree(job.proc)
+  await rm(job.dir, { recursive: true, force: true, maxRetries: 5 })
   return true
 }

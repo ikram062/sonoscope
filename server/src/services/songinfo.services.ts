@@ -243,7 +243,7 @@ export async function songInfo(nameOrQuery: string): Promise<SongInfo | null> {
       }
     }
   }
-  cache.set(key, { at: Date.now(), value })
+  if (value) cache.set(key, { at: Date.now(), value }) // a miss may be a network hiccup: ask again next time
   if (cache.size > 300) cache.delete(cache.keys().next().value!)
   return value
 }

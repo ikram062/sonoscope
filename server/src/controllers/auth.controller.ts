@@ -5,7 +5,6 @@ import { getCurrentUser, login, refreshToken, register } from "../services/auth.
 
 export const registerController = async (req: Request, res: Response) => {
   try {
-    console.log("Register controller called with body:", req.body);
     const { username, email, password } = req.body;
     const authData = await register(username, email, password);
     ApiResponse.created(res, authData, "User registered successfully");

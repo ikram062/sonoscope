@@ -62,6 +62,7 @@ router.post('/', requireAuth, express.raw({ type: () => true, limit: '100mb' }),
     }
     await assertAllowance(user, 'SEPARATION')
     const job = await startJob({
+      userId: user.id,
       data: req.body,
       fileName,
       clipSeconds: clip,
@@ -102,8 +103,10 @@ router.get('/:id/:stem.wav', (req, res) => {
   res.sendFile(file)
 })
 
-router.delete('/:id', async (req, res) => {
-  res.status((await deleteJob(req.params.id)) ? 204 : 404).end()
+router.delete('/:id', requireAuth, async (req, res) => {
+  const id = String(req.params.id)
+  const mine = getJob(id)?.userId === req.user!.id
+  res.status(mine && (await deleteJob(id)) ? 204 : 404).end()
 })
 
 export default router

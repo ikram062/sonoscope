@@ -1,3 +1,4 @@
+import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -36,4 +37,12 @@ export function acquireHeavyJob(jobId: string) {
 /** Release the lock if this job holds it. Safe to call more than once. */
 export function releaseHeavyJob(jobId: string) {
   if (holder === jobId) holder = null
+}
+
+/** Stop a job's Python process and the Demucs it started. */
+export function killTree(proc: ChildProcess | null) {
+  if (!proc?.pid) return
+  // Windows has no SIGTERM: kill the whole tree. Elsewhere the scripts stop Demucs and clean up on SIGTERM.
+  if (process.platform === 'win32') spawn('taskkill', ['/pid', String(proc.pid), '/t', '/f'])
+  else proc.kill('SIGTERM')
 }
