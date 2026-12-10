@@ -69,6 +69,7 @@ router.post('/', optionalAuth, express.raw({ type: () => true, limit: '100mb' })
       }
     }
     const job = await startJob({
+      userId: user?.id ?? null,
       data: req.body,
       fileName,
       genre,
@@ -107,8 +108,13 @@ router.post('/:id/rescore', requireAuth, async (req, res) => {
     res.status(400).json({ error: { type: 'BadRequest', message: `genre must be one of ${GENRES.join(', ')}` } })
     return
   }
+  const id = String(req.params.id)
+  if (getJob(id)?.userId !== req.user!.id) {
+    res.status(404).json({ error: { type: 'NotFound', message: 'Job not found (it may have expired).' } })
+    return
+  }
   try {
-    res.json(describeJob(await rescoreJob(String(req.params.id), genre)))
+    res.json(describeJob(await rescoreJob(id, genre)))
   } catch (err) {
     if (err instanceof RescoreError) {
       const status = err.type === 'NotFound' ? 404 : err.type === 'Busy' || err.type === 'NotReady' ? 409 : 500
@@ -137,8 +143,10 @@ router.get('/:id/:file.wav', (req, res) => {
   res.sendFile(file)
 })
 
-router.delete('/:id', async (req, res) => {
-  res.status((await deleteJob(req.params.id)) ? 204 : 404).end()
+router.delete('/:id', optionalAuth, async (req, res) => {
+  const id = String(req.params.id)
+  const mine = getJob(id)?.userId === (req.user?.id ?? null) // signed out: free-trial jobs only
+  res.status(mine && (await deleteJob(id)) ? 204 : 404).end()
 })
 
 export default router

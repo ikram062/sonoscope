@@ -8,6 +8,7 @@ import { normalizeGenre } from '../services/analyze.services.js'
 import { cloudinaryReady, deleteFolder, uploadAudio } from '../services/cloudinary.services.js'
 import { STEM_NAMES } from '../services/stems.services.js'
 import { ApiResponse } from '../utils/apiResponse'
+import type { Plan } from '@prisma/client'
 import { PlanError, currentPlan, nextPlan, sendPlanError } from '../services/billing.services.js'
 import { PLANS, planInfo } from '../config/plans.js'
 
@@ -117,6 +118,16 @@ function receive(req: Request, res: Response, next: NextFunction) {
   })
 }
 
+function libraryFull(plan: Plan, limit: number) {
+  const upgrade = nextPlan(plan)
+  return new PlanError(
+    `Your library is full: ${PLANS[plan].name} keeps ${limit} loops. Remove one${upgrade ? `, or upgrade to ${PLANS[upgrade].name} to keep more` : ''}.`,
+    'LimitReached',
+    plan,
+    upgrade,
+  )
+}
+
 // Refuse before receiving the upload when the plan's library is full.
 async function checkRoom(req: Request, res: Response, next: NextFunction) {
   const user = req.user!
@@ -124,19 +135,12 @@ async function checkRoom(req: Request, res: Response, next: NextFunction) {
   const info = planInfo(plan)
   const limit = info.limits.savedLoops
   if (limit !== null && (await prisma.sonofile.count({ where: { userId: user.id } })) >= limit) {
-    const upgrade = nextPlan(plan)
-    sendPlanError(
-      res,
-      new PlanError(
-        `Your library is full: ${info.name} keeps ${limit} loops. Remove one${upgrade ? `, or upgrade to ${PLANS[upgrade].name} to keep more` : ''}.`,
-        'LimitReached',
-        plan,
-        upgrade,
-      ),
-    )
+    sendPlanError(res, libraryFull(plan, limit))
     return
   }
   res.locals.keepStems = info.features.savedStems
+  res.locals.plan = plan
+  res.locals.limit = limit
   next()
 }
 
@@ -218,8 +222,9 @@ router.post('/', checkRoom, receive, async (req, res) => {
   }
 
   const m = meta.data
+  let saved: { createdAt: Date }
   try {
-    await prisma.sonofile.create({
+    saved = await prisma.sonofile.create({
       data: {
         id,
         userId,
@@ -244,6 +249,14 @@ router.post('/', checkRoom, receive, async (req, res) => {
   } catch (err) {
     await deleteFolder(folder) // don't leave orphaned audio behind
     throw err
+  }
+  // Two saves at once both pass checkRoom: keep the first ones up to the limit, undo this one if it's past it.
+  const limit = res.locals.limit as number | null
+  if (limit !== null && (await prisma.sonofile.count({ where: { userId, createdAt: { lte: saved.createdAt } } })) > limit) {
+    await prisma.sonofile.delete({ where: { id } })
+    await deleteFolder(folder)
+    sendPlanError(res, libraryFull(res.locals.plan as Plan, limit))
+    return
   }
   const [row] = await findLoops(userId, id)
   ApiResponse.created(res, row ? view(row) : { id }, 'Saved to your library')

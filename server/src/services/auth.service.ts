@@ -10,31 +10,31 @@ export const register = async (
 ) => {
   const saltRounds = 10;
 
-  const emailExists = await prisma.user.findUnique({
-    where: { email },
-  });
-
-  if (emailExists) {
-    throw new Error("Email already used");
-  }
-
-  const usernameExists = await prisma.user.findUnique({
-    where: { username },
-  });
-
-  if (usernameExists) {
-    throw new Error("Username already used");
-  }
+  const assertFree = async () => {
+    if (await prisma.user.findUnique({ where: { email } })) {
+      throw new Error("Email already used");
+    }
+    if (await prisma.user.findUnique({ where: { username } })) {
+      throw new Error("Username already used");
+    }
+  };
+  await assertFree();
 
   const hashedPassword = await bcrypt.hash(password, saltRounds);
 
-  const user = await prisma.user.create({
-    data: {
-      username,
-      email,
-      password: hashedPassword,
-    },
-  });
+  const user = await prisma.user
+    .create({
+      data: {
+        username,
+        email,
+        password: hashedPassword,
+      },
+    })
+    .catch(async (err: { code?: string }) => {
+      // Two sign-ups at once both pass the check above; the database refuses the second.
+      if (err?.code === "P2002") await assertFree();
+      throw err;
+    });
 
   const tokens = generateToken(user);
 

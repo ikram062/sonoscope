@@ -72,7 +72,7 @@ export async function getSeparation(id: string) {
 
 /** Deletes the job's files on the server. `keepalive` lets it run during page unload. */
 export function deleteSeparation(id: string) {
-  return fetch(`/api/stems/${id}`, { method: "DELETE", keepalive: true }).catch(() => undefined);
+  return authFetch(`/api/stems/${id}`, { method: "DELETE", keepalive: true }).catch(() => undefined);
 }
 
 /** Rough wall time on the M3 Pro CPU we benchmarked (see stems/README.md). */

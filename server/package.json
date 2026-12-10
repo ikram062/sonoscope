@@ -5,8 +5,9 @@
   "main": "index.js",
   "scripts": {
     "dev": "tsx watch src/server.ts",
-    "test": "echo \"Error: no test specified\" && exit 1",
-    "seed": "tsx prisma/seed.ts"
+    "test": "vitest",
+    "seed": "tsx prisma/seed.ts",
+    "eval": "node -e \"const py=process.platform==='win32'?'../stems/.venv/Scripts/python.exe':'../stems/.venv/bin/python';process.exit(require('child_process').spawnSync(py,['../stems/evals/eval_loop_pick.py'],{stdio:'inherit'}).status??1)\""
   },
   "keywords": [],
   "author": "",
@@ -23,9 +24,9 @@
     "@types/node": "^26.6.4",
     "@types/pg": "^8.23.1",
     "prisma": "^7.10.0",
-    "ts-node": "^10.9.2",
     "tsx": "^4.23.15",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
   },
   "dependencies": {
     "@prisma/adapter-pg": "^7.10.0",
