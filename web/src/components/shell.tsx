@@ -340,7 +340,10 @@ export function Footer() {
       <div className="border-t border-white/[.06]">
         <div className="container-wide flex flex-wrap items-center justify-between gap-3 py-5 text-xs text-paper/35">
           <span>© 2026 Sonoscope</span>
-          <span>Built for producers who dig.</span>
+          <span className="flex gap-4">
+            <Link to="/terms" className="hover:text-paper">Terms</Link>
+            <Link to="/privacy" className="hover:text-paper">Privacy</Link>
+          </span>
         </div>
       </div>
     </footer>
