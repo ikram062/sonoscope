@@ -1,5 +1,4 @@
 # Server + Python stems in one container (the server spawns the Python tools).
-# Built for a Hugging Face Docker Space (port 7860, runs as user 1000); works on any Docker host.
 FROM python:3.12-slim-bookworm
 
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg curl ca-certificates libsndfile1 \
@@ -8,10 +7,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg curl ca-
  && rm -rf /var/lib/apt/lists/*
 
 RUN useradd -m -u 1000 user
-ENV HOME=/home/user PORT=7860 STEMS_PYTHON=/app/stems/.venv/bin/python
+ENV HOME=/home/user PORT=3000 STEMS_PYTHON=/app/stems/.venv/bin/python
 WORKDIR /app
 RUN chown user:user /app
 USER user
+RUN mkdir -p $HOME/.cache
 
 # Python first (slow, rarely changes). CPU-only torch: the default Linux wheel pulls ~3 GB of CUDA.
 COPY --chown=user stems/requirements.txt stems/requirements.txt
@@ -24,8 +24,10 @@ RUN cd server && npm ci
 
 COPY --chown=user stems stems
 COPY --chown=user server server
-RUN cd server && npx prisma generate --config prisma7.config.ts
+# The Prisma config reads DATABASE_URL even to generate the client, so give it a dummy one at build time.
+RUN cd server && DATABASE_URL=postgresql://build:build@localhost/build npx prisma generate --config prisma7.config.ts
 
-EXPOSE 7860
+EXPOSE 3000
 WORKDIR /app/server
-CMD ["npx", "tsx", "src/server.ts"]
+# Apply any new migrations, then start. Safe to repeat: already-applied ones are skipped.
+CMD ["sh", "-c", "npx prisma migrate deploy --config prisma7.config.ts && npx tsx src/server.ts"]
