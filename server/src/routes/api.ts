@@ -14,5 +14,8 @@ router.use('/analyze', analyzeRouter)
 router.use('/library', libraryRouter)
 router.use('/song', songRouter)
 router.use('/billing', billingRouter)
+router.get('/health', (_req, res) => {
+    res.json({ status: 'ok' })
+  })
 
 export default router

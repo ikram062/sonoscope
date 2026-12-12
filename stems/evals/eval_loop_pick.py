@@ -20,6 +20,8 @@ import copy
 import os
 import sys
 import tempfile
+import json
+import datetime
 from pathlib import Path
 
 STEMS_DIR = Path(__file__).resolve().parents[1]
@@ -88,6 +90,12 @@ def main() -> int:
                 d = out["decided_by"]
                 print(f"run {run}: PASS  {pick}  by {d['provider']} {d['model']}: {best['reason']}")
     print(f"\n{passed} / {RUNS} passed")
+    out_file = STEMS_DIR.parent / "web" / "public" / "eval-results.json"
+    out_file.write_text(json.dumps({
+        "passed": passed,
+        "runs": RUNS,
+        "date": datetime.date.today().isoformat(),
+    }))
     return 0
 
 
