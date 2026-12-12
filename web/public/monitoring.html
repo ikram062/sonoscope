@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sonoscope monitoring</title>
+  <style>
+    :root { --bg:#ffffff; --fg:#1a1a1a; --muted:#6b6b6b; --line:#e2e2e2; --ok:#12805c; --bad:#c62828; --warn:#b26a00; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg:#14161a; --fg:#ececec; --muted:#9a9a9a; --line:#2b2f36; --ok:#4cc9a0; --bad:#ff6b6b; --warn:#ffb454; }
+    }
+    * { box-sizing: border-box; }
+    body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif; }
+    main { max-width:680px; margin:0 auto; padding:32px 16px 48px; }
+    h1 { font-size:1.5rem; margin:0 0 4px; }
+    .sub { color:var(--muted); margin:0 0 24px; }
+    .card { border:1px solid var(--line); border-radius:12px; padding:20px; margin-bottom:16px; }
+    .card h2 { font-size:.8rem; letter-spacing:.06em; text-transform:uppercase; color:var(--muted); margin:0 0 8px; }
+    .num { font-size:2.25rem; font-weight:700; line-height:1.1; }
+    .detail { color:var(--muted); font-size:.9rem; margin-top:4px; min-height:1.3em; }
+    dl { margin:16px 0 0; display:grid; grid-template-columns:auto 1fr; gap:6px 12px; font-size:.95rem; }
+    dt { font-weight:600; }
+    dd { margin:0; }
+    a { color:inherit; }
+    .ok { color:var(--ok); } .bad { color:var(--bad); } .warn { color:var(--warn); }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Sonoscope monitoring</h1>
+  <p class="sub">Two numbers: one technical, one for the AI agent.</p>
+
+  <!-- KPI 1: technical -->
+  <section class="card" id="kpi-tech">
+    <h2>1 · Technical: uptime</h2>
+    <div class="num" id="tech-value">checking…</div>
+    <div class="detail" id="tech-detail"></div>
+    <p><b>Measures:</b> the share of time the live API answers its health check (checked every 5 minutes). <b>Worry if:</b> uptime falls below 99% over 7 days.</p>
+    <p class="detail"><a id="status-link" href="PASTE-UPTIMEROBOT-STATUS-PAGE-LINK">Uptime history (UptimeRobot status page)</a></p>
+  </section>
+
+  <!-- KPI 2: agent -->
+  <section class="card" id="kpi-agent">
+    <h2>2 · Agent: loop-pick eval pass rate</h2>
+    <div class="num" id="agent-value">loading…</div>
+    <div class="detail" id="agent-detail"></div>
+    <p><b>Measures:</b> in 5 runs of the loop-pick eval, how many times the AI chose one valid loop (4 or 8 bars, on bar lines, right section). <b>Worry if:</b> fewer than 4 of 5 runs pass.</p>
+  </section>
+</main>
+
+<script>
+  function setValue(id, text, cls) {
+    var el = document.getElementById(id);
+    el.textContent = text;
+    el.className = 'num' + (cls ? ' ' + cls : '');
+  }
+
+  // KPI 1: call the health route and time it.
+  (function () {
+    var t0 = performance.now();
+    fetch('/api/health', { cache: 'no-store' })
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then(function () {
+        var ms = Math.round(performance.now() - t0);
+        setValue('tech-value', 'Up', 'ok');
+        document.getElementById('tech-detail').textContent = 'Live check from your browser answered in ' + ms + ' ms.';
+      })
+      .catch(function () {
+        setValue('tech-value', 'Down', 'bad');
+        document.getElementById('tech-detail').textContent = 'The health check did not answer.';
+      });
+  })();
+
+  // KPI 2: read the saved eval result.
+  fetch('/eval-results.json', { cache: 'no-store' })
+    .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    .then(function (d) {
+      var ratio = d.passed / d.runs;
+      setValue('agent-value', d.passed + ' / ' + d.runs, ratio >= 0.8 ? 'ok' : 'bad');
+      document.getElementById('agent-detail').textContent = 'Last run: ' + d.date;
+    })
+    .catch(function () {
+      setValue('agent-value', 'no result yet', 'warn');
+    });
+</script>
+</body>
+</html>
