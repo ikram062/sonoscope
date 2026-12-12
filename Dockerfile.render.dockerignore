@@ -1,0 +1,14 @@
+**
+!server/
+!server/**
+!web/
+!web/**
+!stems/
+!stems/**
+**/.env*
+**/node_modules
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/dist
+**/*.log

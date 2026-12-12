@@ -1,0 +1,46 @@
+name: CI
+
+on: [push]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Build and test Sonoscope
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      DATABASE_URL: postgresql://sonoscope:ci@127.0.0.1:5432/sonoscope
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: sonoscope
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: sonoscope
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sonoscope -d sonoscope"
+          --health-interval 5s --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build the deployment image
+        run: docker build -f Dockerfile.render -t sonoscope:ci .
+      - name: Run API tests
+        run: docker run --rm -e NODE_ENV=test sonoscope:ci ./node_modules/.bin/vitest run
+      - name: Run audio tests
+        run: docker run --rm -w /app/stems sonoscope:ci python -m pytest -q tests
+      - name: Verify migrations and app startup
+        run: |
+          docker run --rm --network host -e DATABASE_URL sonoscope:ci \
+            ./node_modules/.bin/prisma migrate deploy --config prisma7.config.ts
+          docker run -d --name sonoscope-ci --network host -e DATABASE_URL sonoscope:ci
+          curl -fsS --retry 15 --retry-all-errors --retry-delay 1 http://127.0.0.1:3000/healthz
+          curl -fsS http://127.0.0.1:3000/tools/bpm-key | grep -F 'id="root"'
+      - name: Show server logs on failure
+        if: failure()
+        run: docker logs sonoscope-ci 2>/dev/null || true
