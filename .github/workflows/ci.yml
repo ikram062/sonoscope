@@ -44,3 +44,21 @@ jobs:
       - name: Show server logs on failure
         if: failure()
         run: docker logs sonoscope-ci 2>/dev/null || true
+
+  deploy:
+    name: Deploy to EC2
+    needs: verify
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency: deploy-ec2
+    steps:
+      - name: Pull and rebuild on the server
+        env:
+          KEY: ${{ secrets.EC2_SSH_KEY }}
+          HOST: ${{ secrets.EC2_HOST }}
+        run: |
+          install -m 600 /dev/null key.pem
+          printf '%s\n' "$KEY" | tr -d '\r' > key.pem
+          ssh -i key.pem -o StrictHostKeyChecking=accept-new "ec2-user@$HOST" \
+            'cd sonoscope && git pull --ff-only origin main && docker compose up -d --build && curl -fsS --retry 15 --retry-all-errors --retry-delay 2 https://sonoscope.duckdns.org/api/health'
