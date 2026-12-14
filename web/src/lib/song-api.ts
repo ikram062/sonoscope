@@ -88,6 +88,7 @@ export type BpmKey = {
   keyConfidence: number;
   /** The runner-up key (often the relative major or minor). */
   altKey: string | null;
+  altCamelot: string | null;
   seconds: number;
 };
 

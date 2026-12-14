@@ -14,7 +14,9 @@ export type Limits = {
   /** Longest stem separation in seconds; null = whole songs. */
   separationSeconds: number | null;
 };
-export type Features = { songStory: boolean; rescore: boolean; savedStems: boolean };
+export type Features = { songStory: boolean; rescore: boolean; savedStems: boolean; batch: boolean };
+/** How often a paid plan bills. */
+export type Interval = "month" | "year";
 
 export type Plan = {
   id: PlanId;
@@ -22,11 +24,16 @@ export type Plan = {
   tagline: string;
   /** Monthly, in cents. */
   price: number;
+  /** Yearly, in cents (two months free). */
+  annualPrice: number;
   limits: Limits;
   features: Features;
 };
 
-export type Catalogue = { mode: BillingMode; currency: string; plans: Plan[] };
+/** Sample finds bought once, used after the month's run out; they don't expire. */
+export type CreditPack = { id: string; name: string; credits: number; price: number };
+
+export type Catalogue = { mode: BillingMode; currency: string; plans: Plan[]; packs: CreditPack[] };
 
 export type Meter = { used: number; limit: number | null };
 export type Billing = {
@@ -38,6 +45,10 @@ export type Billing = {
   renewsAt: string | null;
   /** The plan ends at renewsAt instead of renewing. */
   cancelling: boolean;
+  /** How the paid plan bills; null on Free. */
+  interval: Interval | null;
+  /** Bought sample finds left. */
+  credits: number;
   /** Has a Stripe customer: the billing portal can open. */
   canManage: boolean;
   /** When this month's allowances come back (ISO). */
@@ -65,12 +76,29 @@ export const getPlans = () => api<Catalogue>("/billing/plans", { auth: false });
 const fetchBilling = () => api<Billing>("/billing");
 
 /** Change plan: resolves to a Stripe Checkout URL to go to, or null when it's done. */
-export async function changePlan(plan: PlanId) {
-  track("plan_change_started", { plan, from: state.billing?.plan ?? null });
-  const r = await api<{ url: string | null; billing: Billing | null }>("/billing/change", { method: "POST", body: { plan } });
+export async function changePlan(plan: PlanId, interval: Interval = "month") {
+  track("plan_change_started", { plan, interval, from: state.billing?.plan ?? null });
+  const r = await api<{ url: string | null; billing: Billing | null }>("/billing/change", {
+    method: "POST",
+    body: { plan, interval },
+  });
   if (r.billing) store.set(r.billing);
   return r.url;
 }
+
+/** Buy a credit pack: a Stripe Checkout URL to go to, or null when they're added. */
+export async function buyCredits(pack: string) {
+  track("credits_bought", { pack });
+  const r = await api<{ url: string | null; billing: Billing | null }>("/billing/credits", {
+    method: "POST",
+    body: { pack },
+  });
+  if (r.billing) store.set(r.billing);
+  return r.url;
+}
+
+/** What a plan costs at an interval, in cents: the month's price, or the year's. */
+export const priceAt = (p: Plan, interval: Interval) => (interval === "year" ? p.annualPrice : p.price);
 
 /** Back from Stripe Checkout: apply the subscription without waiting for the webhook. */
 export async function confirmCheckout(sessionId: string) {

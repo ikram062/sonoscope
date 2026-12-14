@@ -153,7 +153,7 @@ async function parse<T>(res: Response): Promise<T> {
   return body as T;
 }
 
-export async function startAnalysis(file: File, genre: string, clipSeconds?: number) {
+export async function startAnalysis(file: File, genre: string, clipSeconds?: number, opts?: { batch?: boolean }) {
   const q = new URLSearchParams({ genre: GENRE_ENUM[genre] ?? genre });
   if (clipSeconds) q.set("clip", String(clipSeconds));
   const headers: Record<string, string> = {
@@ -162,6 +162,7 @@ export async function startAnalysis(file: File, genre: string, clipSeconds?: num
   };
   // Signed out: the visitor's one free analysis, counted by this id (and their IP).
   if (!session.get()) headers["X-Trial-Id"] = trialId();
+  if (opts?.batch) headers["X-Batch"] = "1"; // one song of batch mode (a Producer feature)
   const res = await authFetch(`/api/analyze?${q}`, { method: "POST", headers, body: file });
   return parse<AnalyzeJob>(res);
 }

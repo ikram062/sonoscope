@@ -6,6 +6,7 @@ import {
   BillingError,
   billingSelect,
   billingState,
+  buyCredits,
   catalogue,
   changePlan,
   confirmCheckout,
@@ -19,8 +20,9 @@ import logger from '../config/logger'
 //
 // GET  /api/billing/plans      the plans, prices and limits (no sign-in needed)
 // GET  /api/billing            the user's plan, renewal and this month's usage
-// POST /api/billing/change     { plan } → { url } to pay on Stripe, or { url: null } when done here
-// POST /api/billing/confirm    { session } after Stripe Checkout: apply the new plan now
+// POST /api/billing/change     { plan, interval? } → { url } to pay on Stripe, or { url: null } when done here
+// POST /api/billing/credits    { pack } → { url } to pay on Stripe, or { url: null } when added here
+// POST /api/billing/confirm    { session } after Stripe Checkout: apply the new plan or credits now
 // POST /api/billing/portal     → { url } of Stripe's billing page (card, invoices, cancel)
 // POST /api/billing/webhook    Stripe's events (mounted in app.ts: it needs the raw body)
 
@@ -44,13 +46,27 @@ router.get('/', async (req, res) => {
   ApiResponse.success(res, await billingState(req.user!))
 })
 
-const changeSchema = z.object({ plan: z.enum(['FREE', 'MUSIC_LOVER', 'PRODUCER']) })
+const changeSchema = z.object({
+  plan: z.enum(['FREE', 'MUSIC_LOVER', 'PRODUCER']),
+  interval: z.enum(['month', 'year']).default('month'),
+})
 
 router.post('/change', async (req, res) => {
   const body = changeSchema.safeParse(req.body)
-  if (!body.success) return ApiResponse.badRequest(res, 'plan must be FREE, MUSIC_LOVER or PRODUCER')
+  if (!body.success) return ApiResponse.badRequest(res, 'plan must be FREE, MUSIC_LOVER or PRODUCER; interval month or year')
   try {
-    const { url } = await changePlan(req.user!, body.data.plan, appUrl(req))
+    const { url } = await changePlan(req.user!, body.data.plan, appUrl(req), body.data.interval)
+    ApiResponse.success(res, { url, billing: url ? null : await billingState(await fresh(req)) })
+  } catch (err) {
+    sendBillingError(res, err)
+  }
+})
+
+router.post('/credits', async (req, res) => {
+  const pack = z.string().max(40).safeParse(req.body?.pack)
+  if (!pack.success) return ApiResponse.badRequest(res, 'pack must be a credit pack id')
+  try {
+    const { url } = await buyCredits(req.user!, pack.data, appUrl(req))
     ApiResponse.success(res, { url, billing: url ? null : await billingState(await fresh(req)) })
   } catch (err) {
     sendBillingError(res, err)

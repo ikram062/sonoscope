@@ -34,7 +34,13 @@ export type AnalyticsEvent =
   | "lyrics_shown"
   | "open_in_spotify"
   | "demo_opened"
-  | "midi_exported";
+  | "midi_exported"
+  | "loop_dragged"
+  | "loop_sent_to_folder"
+  | "batch_started"
+  | "pack_downloaded"
+  | "credits_bought"
+  | "blend_started";
 
 type Props = Record<string, string | number | boolean | null | undefined>;
 

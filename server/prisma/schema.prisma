@@ -61,6 +61,25 @@ model User {
   planStatus           String?   // Stripe's subscription status: active, past_due, canceled…
   planRenewsAt         DateTime? // end of the paid period: renews, or ends if cancelling
   planCancelling       Boolean   @default(false)
+  planInterval         String?   // "month" or "year"; null on the free plan
+
+  // Bought sample finds (credit packs), used once the month's allowance runs out. They don't expire.
+  credits         Int              @default(0)
+  creditPurchases CreditPurchase[]
+}
+
+// One credit pack bought: `ref` is the Stripe Checkout session (or a test id), so
+// a purchase confirmed twice (redirect and webhook) is only counted once.
+model CreditPurchase {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  ref       String   @unique
+  pack      String
+  credits   Int
+  amount    Int      // what was paid, in cents
+  createdAt DateTime @default(now())
+  @@index([userId])
 }
 
 // One finished analysis or separation. Failed and cancelled jobs aren't counted.

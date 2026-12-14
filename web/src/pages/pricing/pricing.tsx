@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { motion } from "motion/react";
-import { ArrowRight, FlaskConical } from "lucide-react";
+import { ArrowRight, FlaskConical, KeyRound } from "lucide-react";
 import { Footer } from "../../components/shell";
 import { Eyebrow, Serif, Toast } from "../../components/ui";
-import { PlanCards, PlanCardsSkeleton, PlanTag } from "../../components/plans";
+import { CreditPacks, IntervalSwitch, PlanCards, PlanCardsSkeleton, PlanTag } from "../../components/plans";
 import { EVERY_PLAN } from "../../lib/plans";
-import { loadPlans, type Catalogue, type PlanId } from "../../lib/billing-api";
-import { usePlanChange } from "../../lib/use-plan-change";
+import { loadPlans, type Catalogue, type Interval, type PlanId } from "../../lib/billing-api";
+import { useBuyCredits, usePlanChange } from "../../lib/use-plan-change";
 import { fadeUp, stagger } from "../../lib/motion";
 import { btn } from "../../lib/styles";
 
@@ -35,6 +35,14 @@ const FAQ: [string, string][] = [
     "They all stay, stems included. You just can't save new ones while your library is over the plan's limit.",
   ],
   [
+    "What are credit packs?",
+    "Sample finds you buy once, for when you dig in bursts. They're used only after your month's allowance runs out, and they never expire.",
+  ],
+  [
+    "Monthly or yearly?",
+    "Yearly costs ten months, so two are free. You can switch either way from this page; the time you've paid for is credited.",
+  ],
+  [
     "Can I cancel?",
     "Any time, from your account. You keep the plan until the end of the month you paid for, then move to Free.",
   ],
@@ -44,7 +52,19 @@ export default function PricingPage() {
   const [catalogue, setCatalogue] = useState<Catalogue | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [toast, setToast] = useToast();
-  const { actionFor, billing, current } = usePlanChange(setToast);
+  const [interval, setBillEvery] = useState<Interval>("month");
+  const { actionFor: planAction, billing, current } = usePlanChange(setToast, interval);
+  const paused = catalogue?.mode === "off";
+  // Payments off: signed out, paid plans aren't on offer either (Free still signs up).
+  const actionFor: typeof planAction = (p) =>
+    paused && !billing && p.price > 0 ? { label: "Invite only", disabled: true } : planAction(p);
+  const { buy, busy: buying } = useBuyCredits(setToast);
+  // Signed in on a yearly plan: open on yearly prices.
+  const [shownInterval, setShownInterval] = useState(false);
+  if (!shownInterval && billing) {
+    setShownInterval(true);
+    if (billing.interval === "year") setBillEvery("year");
+  }
   const [params, setParams] = useSearchParams();
   const wanted = params.get("plan") as PlanId | null;
 
@@ -93,6 +113,19 @@ export default function PricingPage() {
           )}
         </motion.div>
 
+        {paused && (
+          <motion.div
+            variants={fadeUp}
+            className="mx-auto mt-8 flex max-w-2xl items-start gap-3 rounded-xl border border-orchid/25 bg-orchid/[.07] px-4 py-3 text-sm text-paper/70"
+          >
+            <KeyRound size={16} className="mt-0.5 shrink-0 text-orchid" />
+            <span>
+              <span className="text-orchid">Paid plans are invite-only for now.</span> Sonoscope isn't taking payments
+              yet. Everyone gets the Free plan; if we gave you a tester account, sign in with it to use its plan.
+            </span>
+          </motion.div>
+        )}
+
         {catalogue?.mode === "test" && (
           <motion.div
             variants={fadeUp}
@@ -112,9 +145,19 @@ export default function PricingPage() {
           </motion.p>
         )}
 
-        <div className="mt-10">
+        <motion.div variants={fadeUp} className="mt-10 flex justify-center">
+          <IntervalSwitch value={interval} onChange={setBillEvery} />
+        </motion.div>
+
+        <div className="mt-6">
           {catalogue ? (
-            <PlanCards plans={catalogue.plans} currency={catalogue.currency} current={current} actionFor={actionFor} />
+            <PlanCards
+              plans={catalogue.plans}
+              currency={catalogue.currency}
+              current={current}
+              actionFor={actionFor}
+              interval={interval}
+            />
           ) : loadError ? (
             <div className="glass rounded-2xl px-6 py-12 text-center">
               <p className="text-paper/75">Couldn't load the plans.</p>
@@ -133,6 +176,28 @@ export default function PricingPage() {
             </span>
           ))}
         </motion.div>
+
+        {catalogue && !paused && catalogue.packs.length > 0 && (
+          <motion.div variants={fadeUp} id="credits" className="mx-auto mt-20 max-w-4xl scroll-mt-24">
+            <h2 className="text-2xl font-medium tracking-[-.03em]">
+              Digging in bursts? <Serif>Buy finds once.</Serif>
+            </h2>
+            <p className="mt-2 max-w-xl text-sm text-paper/55">
+              Credit packs top up any plan. They're used only after your month's sample finds run out, and they never
+              expire.
+              {billing && billing.credits > 0 && (
+                <span className="text-paper/75"> You have {billing.credits} left.</span>
+              )}
+            </p>
+            <CreditPacks
+              packs={catalogue.packs}
+              currency={catalogue.currency}
+              onBuy={(p) => void buy(p)}
+              busy={buying}
+              className="mt-6"
+            />
+          </motion.div>
+        )}
 
         <motion.div variants={stagger(0.05)} className="mx-auto mt-24 max-w-4xl">
           <motion.h2 variants={fadeUp} className="text-2xl font-medium tracking-[-.03em]">

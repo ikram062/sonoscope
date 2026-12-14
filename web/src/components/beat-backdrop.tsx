@@ -17,10 +17,13 @@ export function BeatBackdrop({
   signal,
   focus,
   ghost = false,
+  live = true,
   className,
 }: {
   artwork: string;
   signal: RefObject<BeatSignal>;
+  /** Moves with the music; false while another song than this cover's plays. */
+  live?: boolean;
   /** The element the light comes from (the cover); none: from high in the middle. */
   focus: () => HTMLElement | null;
   /** Shows the cover itself, large and soft, behind its element (on the song's page). */
@@ -145,7 +148,7 @@ export function BeatBackdrop({
     const scene = gl.current;
     if (!scene || !ready || !visible.current) return;
     const s = state.current;
-    const sig = signal.current ?? quietSignal();
+    const sig = (live && signal.current) || QUIET;
     const sec = dt / 1000;
 
     s.on = approach(s.on, sig.on ? 1 : 0, dt, sig.on ? 300 : 900);
@@ -224,6 +227,7 @@ export function BeatBackdrop({
 
 /** Waves alive at once: enough that a fast song's waves all run their course. */
 const RIPPLES = 12;
+const QUIET = quietSignal();
 
 type Frame = {
   t: number;
@@ -326,6 +330,24 @@ float motes(vec2 c, float scale, float rise, float seed, float soft) {
   return disc * (.55 + .45 * sin(uT * (.5 + h * 1.4) + h * 40.));
 }
 
+// Aurora: curtains of the cover's own colours hanging from the top of the screen,
+// swaying and folding slowly, finely streaked like the real thing. The music sways
+// them a little faster and lights them up.
+vec3 aurora(vec2 c) {
+  vec3 acc = vec3(0.);
+  for (int i = 0; i < 3; i++) {
+    float f = float(i);
+    float x = c.x * (1.1 + f * .4) + uT * (.035 + f * .012) + f * 1.9;
+    x += .25 * sin(c.y * 2.3 + uT * .07 + f);   // the folds lean as they fall
+    float band = smoothstep(.38, .78, fbm(vec2(x, f * 3.1 + uT * .025)));
+    float edge = .05 + .3 * fbm(vec2(x * 1.6, uT * .04 + f * 2.));
+    float hang = smoothstep(edge - .45, edge + .35, c.y + .08 * f);
+    float streak = .55 + .45 * noise(vec2(x * 22., f * 5. + uT * .15));
+    acc += uCol[i] * band * hang * streak * (.55 + .45 * uShare[i]);
+  }
+  return acc / (1. + acc * .6);
+}
+
 void main() {
   float aspect = uRes.x / uRes.y;
   vec2 c = (vUv - .5) * vec2(aspect, 1.);        // centred on the screen, in heights
@@ -393,10 +415,17 @@ void main() {
   // The air: light the colour of the cover, paled.
   vec3 air = mix(uTint, vec3(1.), .45);
 
-  // Mist: two slow veils at different depths, drifting up and across.
-  float m1 = smoothstep(.42, .85, fbm(c * .9 + uLean * .15 + vec2(t * .02, -t * .035)));
-  float m2 = smoothstep(.48, .9, fbm(c * 1.8 + uLean * .25 + vec2(-t * .03, -t * .05) + 4.));
-  col = 1. - (1. - col) * (1. - air * (m1 * .1 + m2 * .06) * (1. + .6 * wave));
+  // The aurora, behind the mist, strongest at the top where the page is quietest.
+  vec3 au = aurora(c + uLean * .08);
+  col = 1. - (1. - col) * (1. - au * (.34 + .14 * uEnergy + .16 * uKick + .2 * wave) * (1. - .4 * gm));
+
+  // Mist: two slow veils at different depths, drifting up and across, each in one of
+  // the cover's colours so the haze is its own.
+  float m1 = smoothstep(.4, .85, fbm(c * .9 + uLean * .15 + vec2(t * .02, -t * .035)));
+  float m2 = smoothstep(.46, .9, fbm(c * 1.8 + uLean * .25 + vec2(-t * .03, -t * .05) + 4.));
+  vec3 veil1 = mix(air, mix(uCol[0], vec3(1.), .35), .55);
+  vec3 veil2 = mix(air, mix(uCol[1], vec3(1.), .35), .55);
+  col = 1. - (1. - col) * (1. - (veil1 * m1 * .14 + veil2 * m2 * .09) * (1. + .6 * wave));
 
   // Shafts of light fanning out from the cover, turning slowly; the kick lifts them.
   float rays = smoothstep(.4, .85, fbm(dir * 2.2 + vec2(t * .05, -t * .03)));

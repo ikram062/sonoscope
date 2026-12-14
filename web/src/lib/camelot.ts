@@ -24,8 +24,39 @@ const wrap = (n: number) => ((n + 11) % 12) + 1;
 /** The keys that mix cleanly with this one: its relative, and one step either way. */
 export function mixesWith(c: Camelot): { key: Camelot; why: string }[] {
   return [
-    { key: { n: c.n, letter: c.letter === "A" ? "B" : "A" }, why: c.letter === "A" ? "Relative major" : "Relative minor" },
+    {
+      key: { n: c.n, letter: c.letter === "A" ? "B" : "A" },
+      why: c.letter === "A" ? "Relative major" : "Relative minor",
+    },
     { key: { n: wrap(c.n - 1), letter: c.letter }, why: "One step down" },
     { key: { n: wrap(c.n + 1), letter: c.letter }, why: "One step up" },
   ];
+}
+
+/** The key a deck sounds in after moving `semis` semitones (Camelot moves 7 per semitone). */
+export function keyAfter(code: string | null, semis: number): Camelot | null {
+  const c = parseCamelot(code);
+  if (!c) return null;
+  const s = Math.round(semis);
+  return { n: ((((c.n - 1 + 7 * s) % 12) + 12) % 12) + 1, letter: c.letter };
+}
+
+export type Match = {
+  level: "perfect" | "good" | "boost" | "clash" | "unknown";
+  label: string;
+};
+
+/** How well two keys sit together, the way DJs read the Camelot wheel. */
+export function keyMatch(a: Camelot | null, b: Camelot | null): Match {
+  if (!a || !b) return { level: "unknown", label: "Key unknown" };
+  if (a.n === b.n && a.letter === b.letter)
+    return { level: "perfect", label: "Same key" };
+  const near = mixesWith(a).find((m) => camelotCode(m.key) === camelotCode(b));
+  if (near) return { level: "good", label: near.why };
+  if (
+    a.letter === b.letter &&
+    (Math.abs(a.n - b.n) === 2 || Math.abs(a.n - b.n) === 10)
+  )
+    return { level: "boost", label: "Energy boost" };
+  return { level: "clash", label: "Keys clash" };
 }

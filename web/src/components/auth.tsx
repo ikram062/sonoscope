@@ -134,9 +134,10 @@ export function AccountActions() {
 
 /** On the free plan: a quiet way to the plans. */
 function UpgradeLink() {
-  const plan = useBilling().billing?.plan;
+  const { billing } = useBilling();
   const { pathname } = useLocation();
-  if (plan !== "FREE" || pathname.startsWith("/pricing")) return null;
+  // Nothing to buy while payments are off.
+  if (billing?.plan !== "FREE" || billing.mode === "off" || pathname.startsWith("/pricing")) return null;
   return (
     <Link to="/pricing" className={`${btn.ghost} h-9 px-3 max-md:hidden`}>
       <Sparkles size={14} className="text-orchid" />

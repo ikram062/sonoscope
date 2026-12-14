@@ -43,6 +43,7 @@ import {
   type StemKey,
 } from "../../lib/stems-api";
 import { useStemPlayer, type PlayerSource } from "../../lib/use-stem-player";
+import { afterUploadConsent, hasUploadConsent } from "../../lib/upload-consent";
 
 const MAX_BYTES = 100 * 1024 * 1024;
 const AUDIO_EXT = /\.(wav|mp3|aiff?|flac|m4a|aac|ogg)$/i;
@@ -613,6 +614,7 @@ export default function StemsPage() {
       return setError({ type: "UnsupportedAudio", message: `"${f.name}" isn't an audio file. Try MP3, WAV, FLAC, M4A or AIFF.` });
     if (f.size > MAX_BYTES)
       return setError({ type: "TooLarge", message: `That file is ${formatBytes(f.size)}. The limit is 100 MB.` });
+    if (!hasUploadConsent()) return afterUploadConsent(() => selectFile(f));
     discardJob();
     setPhase("idle");
     setFile(f);

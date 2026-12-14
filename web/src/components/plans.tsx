@@ -1,7 +1,14 @@
 import type { ReactNode } from "react";
 import { motion } from "motion/react";
-import { Check, LoaderCircle, Minus } from "lucide-react";
-import { PLAN_NAME, formatPrice, type Plan, type PlanId } from "../lib/billing-api";
+import { Check, Coins, LoaderCircle, Minus } from "lucide-react";
+import {
+  PLAN_NAME,
+  formatPrice,
+  type CreditPack,
+  type Interval,
+  type Plan,
+  type PlanId,
+} from "../lib/billing-api";
 import { PLAN_STYLE, planLines } from "../lib/plans";
 import { fadeUp, stagger } from "../lib/motion";
 import { btn } from "../lib/styles";
@@ -17,13 +24,15 @@ export type CardAction = {
   emphasis?: boolean;
 };
 
-function PlanCard({ plan, currency, action, current, featured }: {
+function PlanCard({ plan, currency, action, current, featured, interval }: {
   plan: Plan;
   currency: string;
   action: CardAction;
   current: boolean;
   featured: boolean;
+  interval: Interval;
 }) {
+  const yearly = interval === "year" && plan.price > 0;
   const style = PLAN_STYLE[plan.id];
   const Icon = style.icon;
   return (
@@ -60,15 +69,28 @@ function PlanCard({ plan, currency, action, current, featured }: {
       <p className="mt-3 min-h-12 text-sm leading-6 text-paper/55">{plan.tagline}</p>
 
       <p className="mt-6 flex items-baseline gap-1.5">
-        <span className="text-5xl font-medium tracking-[-.045em]">{formatPrice(plan.price, currency)}</span>
+        <span className="text-5xl font-medium tracking-[-.045em]">
+          {formatPrice(yearly ? Math.round(plan.annualPrice / 12) : plan.price, currency)}
+        </span>
         <span className="text-sm text-paper/45">{plan.price ? "/ month" : "forever"}</span>
+      </p>
+      {/* Always a line here, so prices sit level across the cards. */}
+      <p className="mt-1.5 h-5 text-xs text-paper/45">
+        {yearly && (
+          <>
+            {formatPrice(plan.annualPrice, currency)} billed yearly
+            <span className="ml-1.5" style={{ color: style.color }}>
+              {formatPrice(plan.price * 12 - plan.annualPrice, currency)} off
+            </span>
+          </>
+        )}
       </p>
 
       <button
         type="button"
         onClick={action.onClick}
         disabled={action.disabled || action.busy}
-        className={`${action.emphasis ? btn.primary : btn.secondary} mt-6 w-full ${action.disabled ? "disabled:opacity-60" : ""}`}
+        className={`${action.emphasis ? btn.primary : btn.secondary} mt-4 w-full ${action.disabled ? "disabled:opacity-60" : ""}`}
       >
         {action.busy && <LoaderCircle size={15} className="animate-spin" />}
         {action.label}
@@ -98,13 +120,15 @@ function PlanCard({ plan, currency, action, current, featured }: {
 }
 
 /** The three plans side by side. `actionFor` decides each card's button. */
-export function PlanCards({ plans, currency, current, actionFor, reveal }: {
+export function PlanCards({ plans, currency, current, actionFor, reveal, interval = "month" }: {
   plans: Plan[];
   currency: string;
   current: PlanId | null;
   actionFor: (plan: Plan) => CardAction;
   /** Animate in when scrolled into view (the home page), instead of with the page. */
   reveal?: boolean;
+  /** Prices per month, or per year (shown as a month's share). */
+  interval?: Interval;
 }) {
   return (
     <motion.div
@@ -120,9 +144,82 @@ export function PlanCards({ plans, currency, current, actionFor, reveal }: {
           action={actionFor(p)}
           current={current === p.id}
           featured={p.id === "PRODUCER"}
+          interval={interval}
         />
       ))}
     </motion.div>
+  );
+}
+
+/** Monthly or yearly prices, with what a year saves. */
+export function IntervalSwitch({ value, onChange }: { value: Interval; onChange: (v: Interval) => void }) {
+  return (
+    <div role="radiogroup" aria-label="Billing" className="inline-flex rounded-full border border-white/[.1] bg-white/[.03] p-1">
+      {(["month", "year"] as const).map((v) => (
+        <button
+          key={v}
+          type="button"
+          role="radio"
+          aria-checked={value === v}
+          onClick={() => onChange(v)}
+          className="relative h-8 rounded-full px-4 text-sm transition-colors"
+        >
+          {value === v && (
+            <motion.span
+              layoutId="interval-pill"
+              className="absolute inset-0 rounded-full bg-paper"
+              transition={{ type: "spring", stiffness: 500, damping: 38 }}
+            />
+          )}
+          <span className={`relative ${value === v ? "text-ink" : "text-paper/60 hover:text-paper"}`}>
+            {v === "month" ? "Monthly" : "Yearly"}
+            {v === "year" && <span className={`ml-1.5 text-xs ${value === v ? "text-ink/60" : "text-mint"}`}>2 months free</span>}
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * Credit packs: sample finds bought once, for digging in bursts. `onBuy` decides
+ * what each button does (sign up first, or buy); `busy` is the pack being bought.
+ */
+export function CreditPacks({ packs, currency, onBuy, busy, className = "" }: {
+  packs: CreditPack[];
+  currency: string;
+  onBuy: (pack: CreditPack) => void;
+  busy?: string | null;
+  className?: string;
+}) {
+  return (
+    <div className={`grid gap-3 sm:grid-cols-2 ${className}`}>
+      {packs.map((p) => (
+        <div key={p.id} className="glass flex items-center gap-4 rounded-2xl px-5 py-4">
+          <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-peach/10 text-peach">
+            <Coins size={18} />
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="font-medium text-paper">
+              {p.credits} sample finds <span className="font-normal text-paper/45">· {p.name}</span>
+            </p>
+            <p className="text-sm text-paper/50">
+              {formatPrice(p.price, currency)} once · {formatPrice(Math.round(p.price / p.credits), currency)} a song
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onBuy(p)}
+            disabled={!!busy}
+            aria-label={`Buy ${p.credits} sample finds for ${formatPrice(p.price, currency)}`}
+            className={`${btn.secondary} h-10 shrink-0 px-4`}
+          >
+            {busy === p.id && <LoaderCircle size={15} className="animate-spin" />}
+            Buy
+          </button>
+        </div>
+      ))}
+    </div>
   );
 }
 

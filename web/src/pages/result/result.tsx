@@ -14,6 +14,8 @@ import {
   Disc3,
   Download,
   ExternalLink,
+  FolderDown,
+  GripVertical,
   Library,
   Lock,
   Metronome,
@@ -84,6 +86,17 @@ import { ApiError } from "../../lib/api";
 import { refreshBilling, useBilling } from "../../lib/billing-api";
 import { useAuth } from "../../lib/auth-context";
 import { track as trackEvent } from "../../lib/analytics";
+import {
+  canDragOut,
+  canUseFolder,
+  downloadFile,
+  dragOut,
+  keyRoot,
+  loopName,
+  pickSampleFolder,
+  sampleFolder,
+  saveToFolder,
+} from "../../lib/daw";
 
 /** "Vocals" (UI label) → "vocals" (API/player key). */
 const stemKey = (label: string) => label.toLowerCase() as StemKey;
@@ -1259,21 +1272,51 @@ export default function ResultPage() {
       .finally(() => setRescoring(false));
   };
 
+  // Out to the DAW: the loop as it sounds now (or one stem of it) as a WAV that
+  // carries its tempo, length and key, named the way sample packs are.
+  const root = keyRoot(track.musicalKey);
+  const loopFile = (stem?: StemKey) => {
+    if (!result || !player.ready) return null;
+    const region = { start: (start / 100) * result.duration, end: (end / 100) * result.duration };
+    const blob = player.exportWav(region, stem ? { [stem]: 1 } : gains, barsCount * 4, root);
+    if (!blob) return null;
+    return { blob, name: loopName({ title: track.title, bars: barsCount, bpm, key: track.musicalKey, part: stem }) };
+  };
   const download = () => {
-    if (!result) return;
-    const blob = player.exportWav(
-      { start: (start / 100) * result.duration, end: (end / 100) * result.duration },
-      gains,
-      barsCount * 4,
-    );
-    if (!blob) return;
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${track.title.replace(/\.[^.]+$/, "")} - ${barsCount}-bar loop.wav`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    const f = loopFile();
+    if (!f) return;
+    downloadFile(f.blob, f.name);
     setToast("Loop downloaded");
+  };
+  /** Drag the loop (or a stem) out: onto the desktop, a folder or a DAW. */
+  const dragLoop = (e: React.DragEvent, stem?: StemKey) => {
+    const f = loopFile(stem);
+    if (!f) return e.preventDefault();
+    dragOut(e, f.blob, f.name);
+    trackEvent("loop_dragged", { stem: stem ?? "mix" });
+  };
+  // The sample folder (your DAW's library): the loop goes straight in, one click.
+  const [folder, setFolder] = useState<string | null>(null);
+  useEffect(() => {
+    void sampleFolder().then((d) => setFolder(d ? d.name || "your folder" : null));
+  }, []);
+  const sendToFolder = async (choose: boolean) => {
+    const f = loopFile();
+    if (!f) return;
+    if (choose) {
+      const dir = await pickSampleFolder();
+      if (!dir) return;
+      setFolder(dir.name || "your folder");
+    }
+    try {
+      const done = await saveToFolder(f.blob, f.name);
+      if (!done) return;
+      setFolder(done.folder);
+      setToast(`Saved to ${done.folder}: ${done.file}`);
+      trackEvent("loop_sent_to_folder");
+    } catch {
+      setToast("Couldn't write to that folder. Shift-click to pick another.");
+    }
   };
   const barPct = ((4 * 60) / bpm / track.duration) * 100;
   /** The bar line nearest a position (in %), when the song's bar lines are known. */
@@ -1320,14 +1363,14 @@ export default function ResultPage() {
       return navigate("/sign-up", { state: { from: basePath } });
     }
     const region = { start: (start / 100) * result.duration, end: (end / 100) * result.duration };
-    const sample = player.exportWav(region, gains, barsCount * 4);
+    const sample = player.exportWav(region, gains, barsCount * 4, root);
     if (!sample) return;
     // Each stem of the loop at full level, so the loop can be remixed later (Producer keeps them).
     const stemFiles = keepsStems
-      ? Object.fromEntries(STEM_KEYS.map((k) => [k, player.exportWav(region, { [k]: 1 }, barsCount * 4) ?? undefined]))
+      ? Object.fromEntries(STEM_KEYS.map((k) => [k, player.exportWav(region, { [k]: 1 }, barsCount * 4, root) ?? undefined]))
       : {};
     // The song over the same loop, for A/B on the loop's own page.
-    const originalWav = hasOriginal ? player.exportWav(region, { original: 1 }, barsCount * 4) : null;
+    const originalWav = hasOriginal ? player.exportWav(region, { original: 1 }, barsCount * 4, root) : null;
     // The loop's bar lines and beats, so its page can draw and click them.
     const downs = new Set(downbeatsOf(grid));
     const inside = (grid?.beats ?? []).filter((t) => t >= region.start - 0.05 && t <= region.end + 0.05);
@@ -1915,12 +1958,26 @@ export default function ResultPage() {
                     className="flex items-center gap-3 rounded-xl px-2 py-1 transition-colors hover:bg-white/[.025]"
                   >
                     <motion.div animate={{ opacity: on ? 1 : 0.4 }} className="flex min-w-0 flex-1 items-center gap-3">
-                      <span
-                        className="grid size-8 shrink-0 place-items-center rounded-lg transition-colors"
-                        style={{ background: alpha(c, on ? 0.14 : 0.05), color: on ? c : "rgba(244,241,234,.4)" }}
-                      >
-                        <IconFor stem={s} size={14} />
-                      </span>
+                      {canDragOut && player.ready && player.tracks.some((t) => t.key === stemKey(s)) ? (
+                        <Tooltip title={`Drag the ${stemKey(s)} into your DAW`}>
+                          <span
+                            draggable
+                            onDragStart={(e) => dragLoop(e, stemKey(s))}
+                            aria-label={`Drag the ${stemKey(s)} out as a WAV`}
+                            className="grid size-8 shrink-0 cursor-grab place-items-center rounded-lg transition-colors active:cursor-grabbing"
+                            style={{ background: alpha(c, on ? 0.14 : 0.05), color: on ? c : "rgba(244,241,234,.4)" }}
+                          >
+                            <IconFor stem={s} size={14} />
+                          </span>
+                        </Tooltip>
+                      ) : (
+                        <span
+                          className="grid size-8 shrink-0 place-items-center rounded-lg transition-colors"
+                          style={{ background: alpha(c, on ? 0.14 : 0.05), color: on ? c : "rgba(244,241,234,.4)" }}
+                        >
+                          <IconFor stem={s} size={14} />
+                        </span>
+                      )}
                       <span className="w-14 text-xs text-paper/75">{s}</span>
                       <div className="relative min-w-0 flex-1">
                       <Slider
@@ -1946,7 +2003,7 @@ export default function ResultPage() {
                         start={(start / 100) * track.duration - (stored?.start ?? 0)}
                         end={(end / 100) * track.duration - (stored?.start ?? 0)}
                         bpm={Math.round(bpm * 10) / 10}
-                        fileName={`${track.title.replace(/\.[^.]+$/, "")} - ${stemKey(s)} - ${barsCount}-bar loop`}
+                        fileName={loopName({ title: track.title, bars: barsCount, bpm, key: track.musicalKey, part: stemKey(s), ext: "" }).replace(/\.$/, "")}
                         where="loop"
                         onResult={setToast}
                       />
@@ -2083,6 +2140,44 @@ export default function ResultPage() {
                 </motion.span>
               </AnimatePresence>
             </motion.button>
+            )}
+            {(live || libraryId) && !edit && canDragOut && (
+              <Tooltip title="Drag the loop into your DAW, or onto the desktop. It keeps its tempo and key.">
+                {/* A plain button: motion's onDragStart is its own gesture, not the browser's drag. */}
+                <button
+                  type="button"
+                  draggable={player.ready}
+                  onDragStart={(e) => dragLoop(e)}
+                  onClick={() => setToast("Hold and drag this into your DAW")}
+                  disabled={!player.ready}
+                  aria-label="Drag the loop into your DAW"
+                  className={`${btn.secondary} cursor-grab gap-1.5 px-4 active:cursor-grabbing`}
+                >
+                  <GripVertical size={16} />
+                  <span className="max-md:hidden">Drag to DAW</span>
+                </button>
+              </Tooltip>
+            )}
+            {(live || libraryId) && !edit && canUseFolder && (
+              <Tooltip
+                title={
+                  folder
+                    ? `Save into ${folder}. Shift-click to choose another folder.`
+                    : "Save straight into a folder, like your DAW's sample library"
+                }
+              >
+                <motion.button
+                  layout
+                  {...press}
+                  type="button"
+                  onClick={(e) => void sendToFolder(e.shiftKey)}
+                  disabled={!player.ready}
+                  aria-label={folder ? `Save the loop into ${folder}` : "Save the loop into a folder"}
+                  className={`${btn.secondary} px-4`}
+                >
+                  <FolderDown size={16} />
+                </motion.button>
+              </Tooltip>
             )}
             {live && !edit && !libraryId && (
               <Tooltip title="Download the sample as a WAV">

@@ -26,7 +26,8 @@ import { defaultPreferences, usePreferences } from "../../lib/preferences";
 import { btn } from "../../lib/styles";
 import { alpha, fakeLibrary, formatTime, genreColor, genres } from "../../lib/sonoscope";
 import { fadeUp, stagger } from "../../lib/motion";
-import { PlanTag } from "../../components/plans";
+import { CreditPacks, PlanTag } from "../../components/plans";
+import { useBuyCredits } from "../../lib/use-plan-change";
 import { PLAN_STYLE, planLines } from "../../lib/plans";
 import {
   PLAN_NAME,
@@ -35,8 +36,10 @@ import {
   formatPrice,
   loadPlans,
   openPortal,
+  priceAt,
   remaining,
   useBilling,
+  type CreditPack,
   type Meter,
   type Plan,
 } from "../../lib/billing-api";
@@ -321,14 +324,19 @@ function UsageMeter({ label, meter, color, noun }: { label: string; meter: Meter
 function PlanSection() {
   const { billing, loading, error, refresh } = useBilling();
   const [plans, setPlans] = useState<Plan[] | null>(null);
+  const [packs, setPacks] = useState<CreditPack[]>([]);
   const [toast, setToast] = useToast();
+  const { buy, busy: buying } = useBuyCredits(setToast);
   const [busy, setBusy] = useState(false);
   const [params, setParams] = useSearchParams();
   const checkout = params.get("checkout");
 
   useEffect(() => {
     loadPlans()
-      .then((c) => setPlans(c.plans))
+      .then((c) => {
+        setPlans(c.plans);
+        setPacks(c.packs ?? []);
+      })
       .catch(() => setPlans(null));
   }, []);
 
@@ -341,7 +349,7 @@ function PlanSection() {
     }, { replace: true });
     confirmCheckout(checkout)
       .then(() => refresh())
-      .then(() => setToast("Thanks! Your new plan is ready."))
+      .then(() => setToast("Thanks! It's all set."))
       .catch((e: Error) => setToast(e.message));
   }, [checkout, setParams, setToast, refresh]);
 
@@ -360,14 +368,20 @@ function PlanSection() {
   let status: ReactNode = null;
   if (billing) {
     const ends = billing.renewsAt ? longDate(billing.renewsAt) : null;
-    if (billing.plan === "FREE") status = "Free forever. Upgrade whenever you need more.";
+    if (billing.plan === "FREE")
+      status =
+        billing.mode === "off"
+          ? "Free forever. Paid plans are invite-only for now."
+          : "Free forever. Upgrade whenever you need more.";
+    else if (billing.mode === "off") status = "Tester plan: given to you for testing, nothing to pay.";
     else if (billing.mode === "test") status = "Test mode: no payment was taken for this plan.";
     else if (billing.status === "past_due")
       status = (
         <span className="text-peach">Your last payment didn't go through. Update your card to keep {PLAN_NAME[billing.plan]}.</span>
       );
     else if (billing.cancelling) status = `Ends on ${ends}. Then you move to Free; your loops stay.`;
-    else if (ends && info) status = `Renews on ${ends} for ${formatPrice(info.price)}.`;
+    else if (ends && info)
+      status = `Renews on ${ends} for ${formatPrice(priceAt(info, billing.interval ?? "month"))}.`;
   }
 
   return (
@@ -409,7 +423,10 @@ function PlanSection() {
                   <p className="flex items-baseline gap-2.5">
                     <span className="text-2xl font-medium tracking-[-.03em]">{PLAN_NAME[billing.plan]}</span>
                     {info && info.price > 0 && (
-                      <span className="text-sm text-paper/45">{formatPrice(info.price)} / month</span>
+                      <span className="text-sm text-paper/45">
+                        {formatPrice(priceAt(info, billing.interval ?? "month"))} /{" "}
+                        {billing.interval === "year" ? "year" : "month"}
+                      </span>
                     )}
                   </p>
                   <p className="mt-1 text-sm text-paper/55">{status}</p>
@@ -432,7 +449,7 @@ function PlanSection() {
                     <CreditCard size={15} /> Manage billing
                   </button>
                 )}
-                {billing.plan === "FREE" ? (
+                {billing.mode === "off" ? null : billing.plan === "FREE" ? (
                   <Link to="/pricing" className={`${btn.primary} h-10`}>
                     See plans
                   </Link>
@@ -459,6 +476,23 @@ function PlanSection() {
               library now.
             </p>
           </div>
+
+          {packs.length > 0 && billing.mode !== "off" && billing.limits.analyses !== null && (
+            <div>
+              <p className="label-mono mb-3">Credit packs</p>
+              <p className="mb-3 text-sm text-paper/55">
+                {billing.credits > 0 ? (
+                  <>
+                    <span className="text-paper/85">{billing.credits} bought sample finds left.</span> They're used once
+                    this month's run out, and never expire.
+                  </>
+                ) : (
+                  "Sample finds bought once, for when this month's run out. They never expire."
+                )}
+              </p>
+              <CreditPacks packs={packs} currency="usd" onBuy={(p) => void buy(p)} busy={buying} />
+            </div>
+          )}
 
           {info && (
             <div>

@@ -28,6 +28,7 @@ export function planLines(p: Plan): { text: string; included: boolean }[] {
     },
     { text: "Re-pick the loop for another genre", included: f.rescore },
     { text: "Saved loops keep their six stems, to remix later", included: f.savedStems },
+    { text: "Batch mode: a whole album in, a pack of loops out", included: f.batch },
   ];
 }
 
@@ -39,4 +40,5 @@ export const EVERY_PLAN = [
   "A/B against the original",
   "Why the AI picked the loop",
   "WAV downloads",
+  "Drag loops into your DAW",
 ];

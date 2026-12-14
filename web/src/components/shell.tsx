@@ -1,6 +1,6 @@
 import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { Disc3, Gauge, Library as LibraryIcon, Sparkles, Split } from "lucide-react";
+import { Blend as BlendIcon, Disc3, Gauge, Library as LibraryIcon, Sparkles, Split } from "lucide-react";
 import {
   MotionConfig,
   animate,
@@ -17,6 +17,7 @@ import { Logo } from "./brand/logo";
 import { AccountActions } from "./auth";
 import { Atmosphere } from "./fx/atmosphere";
 import { NowPlayingBackdrop, NowPlayingPill } from "./now-playing";
+import { UploadConsentDialog } from "./upload-consent";
 
 const tabs = [
   {
@@ -41,6 +42,14 @@ const tabs = [
     match: (p: string) => p.startsWith("/search"),
   },
   {
+    to: "/blend",
+    label: "Blend",
+    icon: BlendIcon,
+    tint: "text-mint",
+    beta: true,
+    match: (p: string) => p.startsWith("/blend"),
+  },
+  {
     to: "/tools/bpm-key",
     label: "BPM & Key",
     icon: Gauge,
@@ -55,6 +64,17 @@ const tabs = [
     match: (p: string) => p.startsWith("/library"),
   },
 ];
+
+/** A small "Beta" tag for features in their first version. */
+export function BetaBadge({ className = "" }: { className?: string }) {
+  return (
+    <span
+      className={`rounded-full border border-mint/30 bg-mint/10 px-1.5 py-px align-middle font-sans text-[10px] font-medium uppercase not-italic leading-4 tracking-wider text-mint ${className}`}
+    >
+      Beta
+    </span>
+  );
+}
 
 type Rect = { x: number; w: number };
 
@@ -205,8 +225,15 @@ export function Nav() {
       const i = nearest(localX(e.clientX));
       moveTo(i);
       if (i !== activeRef.current) navigate(tabs[i].to);
+      return;
     }
-    // A plain press: the link's click navigates, and the lens is already on its way.
+    // A plain press on a tab: the link's own click navigates, and the lens is already on
+    // its way. A press in the bar's edge or between two tabs hits no link, so go to the
+    // tab the lens moved to, rather than leaving it there with nothing happening.
+    if (!(e.target as Element).closest("a")) {
+      if (d.tab !== activeRef.current) navigate(tabs[d.tab].to);
+      else settle();
+    }
   };
 
   const onPointerCancel = () => {
@@ -259,8 +286,8 @@ export function Nav() {
                   draggable={false}
                   onMouseEnter={() => setHover(t.to)}
                   aria-current={on ? "page" : undefined}
-                  aria-label={t.label}
-                  title={t.label}
+                  aria-label={"beta" in t ? `${t.label} (beta)` : t.label}
+                  title={"beta" in t ? `${t.label} (beta)` : t.label}
                   className={`relative flex h-9 items-center whitespace-nowrap rounded-[14px] px-2.5 text-sm transition-colors duration-300 sm:px-3 ${on ? "text-paper" : "text-paper/60 hover:text-paper"}`}
                 >
                   {hover === t.to && !on && (
@@ -274,6 +301,7 @@ export function Nav() {
                   <span className="flex items-center gap-2">
                     <t.icon size={15} className={`transition-colors duration-300 ${on ? t.tint : ""}`} />
                     <span className="hidden min-[1360px]:inline">{t.label}</span>
+                    {"beta" in t && <BetaBadge className="hidden min-[1360px]:inline-block" />}
                   </span>
                 </Link>
               );
@@ -360,6 +388,7 @@ export function Frame({ children }: { children: ReactNode }) {
       <Nav />
       <div className="relative pt-16">{children}</div>
       <NowPlayingPill />
+      <UploadConsentDialog />
     </main>
   );
 }
