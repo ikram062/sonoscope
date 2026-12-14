@@ -18,6 +18,7 @@ import {
   Upload,
   X,
   Zap,
+  Layers,
 } from "lucide-react";
 import { Waveform } from "../../components/waveform";
 import { ActionBar, Eyebrow, PlayButton, Serif } from "../../components/ui";
@@ -33,6 +34,7 @@ import { trialUsed } from "../../lib/trial";
 import { SongSearch } from "../../components/song-search";
 import type { SongHit } from "../../lib/lyrics-api";
 import { track } from "../../lib/analytics";
+import { afterUploadConsent, hasUploadConsent } from "../../lib/upload-consent";
 
 const genreMeta: Record<string, { hint: string; icon: typeof Drum }> = {
   "Hip-Hop": { hint: "Drum breaks & chops", icon: Drum },
@@ -279,6 +281,7 @@ export default function UploadPage() {
     if (!f.type.startsWith("audio/") && !AUDIO_EXT.test(f.name))
       return fail(`"${f.name}" isn't an audio file. Try WAV, MP3 or AIFF.`);
     if (f.size > MAX_BYTES) return fail(`That file is ${formatBytes(f.size)} — the limit is 100 MB.`);
+    if (!hasUploadConsent()) return afterUploadConsent(() => selectFile(f));
     reset();
     setError(null);
     setFile(f);
@@ -461,6 +464,13 @@ export default function UploadPage() {
 
             <motion.div variants={fadeUp}>
               <StepHeading n={2} title="Add your track" hint="A full song works best. Nothing is shared." done={!!file} />
+              {/* A whole album at once: batch mode (Producer). */}
+              <Link
+                to="/batch"
+                className="-mt-2 mb-4 inline-flex items-center gap-1.5 text-sm text-paper/50 transition-colors hover:text-paper"
+              >
+                <Layers size={14} /> Got a whole album? Use batch mode
+              </Link>
               <input
                 ref={input}
                 type="file"

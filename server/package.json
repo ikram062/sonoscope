@@ -7,6 +7,7 @@
     "dev": "tsx watch src/server.ts",
     "test": "vitest",
     "seed": "tsx prisma/seed.ts",
+    "tester": "tsx prisma/tester.ts",
     "eval": "node -e \"const py=process.platform==='win32'?'../stems/.venv/Scripts/python.exe':'../stems/.venv/bin/python';process.exit(require('child_process').spawnSync(py,['../stems/evals/eval_loop_pick.py'],{stdio:'inherit'}).status??1)\""
   },
   "keywords": [],

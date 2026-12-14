@@ -84,14 +84,15 @@ function click(ac: AudioContext, out: AudioNode, when: number, accent: boolean) 
   noise.stop(when + 0.01);
 }
 
-/** 16-bit PCM WAV from planar float channels. */
 /**
- * 16-bit PCM WAV. With `beats`, it also carries the loop for samplers and DAWs:
- * a `smpl` chunk (one forward loop over the whole file) and an `acid` chunk
- * (number of beats, 4/4, and the tempo that makes the file exactly that many
- * beats), so Ableton, FL Studio and friends import it as a loop in time.
+ * 16-bit PCM WAV from planar float channels. With `beats`, it also carries the loop
+ * for samplers and DAWs: a `smpl` chunk (one forward loop over the whole file) and an
+ * `acid` chunk (number of beats, 4/4, and the tempo that makes the file exactly that
+ * many beats), so Ableton, FL Studio and friends import it as a loop in time. With
+ * `root` (the key's tonic, C = 0), both name it too, so a DAW can match the key.
  */
-export function encodeWav(channels: Float32Array[], sampleRate: number, beats?: number): Blob {
+export function encodeWav(channels: Float32Array[], sampleRate: number, beats?: number, root?: number | null): Blob {
+  const hasRoot = root !== null && root !== undefined;
   const frames = channels[0]?.length ?? 0;
   const n = channels.length;
   const dataBytes = frames * n * 2;
@@ -114,15 +115,15 @@ export function encodeWav(channels: Float32Array[], sampleRate: number, beats?: 
     text(o, "smpl");
     view.setUint32(o + 4, 60, true);
     view.setUint32(o + 16, Math.round(1e9 / sampleRate), true); // sample period, ns
-    view.setUint32(o + 20, 60, true); // MIDI unity note
+    view.setUint32(o + 20, hasRoot ? 60 + root : 60, true); // MIDI unity note
     view.setUint32(o + 36, 1, true); // one loop
     view.setUint32(o + 52, 0, true); // forward, from the first sample
     view.setUint32(o + 56, frames - 1, true); // to the last (inclusive)
     o += 68;
     text(o, "acid");
     view.setUint32(o + 4, 24, true);
-    view.setUint32(o + 8, 0x04, true); // a stretchable loop, not a one-shot
-    view.setUint16(o + 12, 60, true);
+    view.setUint32(o + 8, 0x04 | (hasRoot ? 0x02 : 0), true); // a stretchable loop (not a one-shot), root set
+    view.setUint16(o + 12, hasRoot ? 0x30 + root : 0x3c, true); // root note: 0x30 = C
     view.setUint16(o + 14, 0x8000, true);
     view.setUint32(o + 20, Math.round(beats!), true);
     view.setUint16(o + 24, 4, true);
@@ -544,7 +545,7 @@ export function useStemPlayer(sources: PlayerSource[] | null, window?: PlayerWin
   }, []);
 
   /** The loop as a WAV, as it plays: seamless, at these gains. `beats` marks it as a loop for DAWs. */
-  const exportWav = useCallback((region: LoopRegion, gains: Record<string, number>, beats?: number) => {
+  const exportWav = useCallback((region: LoopRegion, gains: Record<string, number>, beats?: number, root?: number | null) => {
     const list = tracks.current;
     if (!list.length) return null;
     const sr = list[0].buffer.sampleRate;
@@ -571,7 +572,7 @@ export function useStemPlayer(sources: PlayerSource[] | null, window?: PlayerWin
       const g = 10 ** (-1 / 20) / peak;
       for (const ch of out) for (let i = 0; i < ch.length; i++) ch[i] *= g;
     }
-    return encodeWav(out, sr, beats);
+    return encodeWav(out, sr, beats, root);
   }, []);
 
   const seek = useCallback(

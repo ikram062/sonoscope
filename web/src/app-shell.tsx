@@ -17,6 +17,10 @@ import PricingPage from "./pages/pricing/pricing";
 import BpmKeyPage from "./pages/tools/bpm-key";
 import SongSearchPage from "./pages/search/search";
 import { PrivacyPage, TermsPage } from "./pages/legal/legal";
+import SpotifyCallbackPage from "./pages/spotify/callback";
+import BatchPage from "./pages/batch/batch";
+import BlendPage from "./pages/blend/blend";
+import { CALLBACK_PATH } from "./lib/spotify";
 import { usePreferences } from "./lib/preferences";
 import { track } from "./lib/analytics";
 
@@ -46,10 +50,13 @@ function AnimatedRoutes() {
           <Route path="/pricing" element={<PricingPage />} />
           <Route path="/tools/bpm-key" element={<BpmKeyPage />} />
           <Route path="/search" element={<SongSearchPage />} />
+          <Route path="/blend" element={<BlendPage />} />
           <Route path="/terms" element={<TermsPage />} />
           <Route path="/privacy" element={<PrivacyPage />} />
+          <Route path={CALLBACK_PATH} element={<SpotifyCallbackPage />} />
           {/* Open to visitors: their first analysis is free, no account needed. */}
           <Route path="/upload" element={<UploadPage />} />
+          <Route path="/batch" element={guard(<BatchPage />)} />
           <Route path="/processing" element={<ProcessingPage />} />
           <Route path="/stems" element={guard(<StemsPage />)} />
           <Route path="/library" element={guard(<LibraryPage />)} />

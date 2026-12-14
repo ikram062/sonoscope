@@ -1,7 +1,17 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "./auth-context";
-import { PLAN_NAME, changePlan, planRank, useBilling, type Plan, type PlanId } from "./billing-api";
+import {
+  PLAN_NAME,
+  buyCredits,
+  changePlan,
+  planRank,
+  useBilling,
+  type CreditPack,
+  type Interval,
+  type Plan,
+  type PlanId,
+} from "./billing-api";
 import type { CardAction } from "../components/plans";
 
 const longDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: "long", day: "numeric" });
@@ -11,7 +21,7 @@ const longDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { 
  * upgrade, switch, keep. Changes that don't go through Stripe Checkout (which is
  * its own confirmation) take a second click, with a line saying what happens.
  */
-export function usePlanChange(say: (message: string) => void) {
+export function usePlanChange(say: (message: string) => void, interval: Interval = "month") {
   const { status } = useAuth();
   const navigate = useNavigate();
   const { billing } = useBilling();
@@ -30,7 +40,7 @@ export function usePlanChange(say: (message: string) => void) {
     if (!billing) return;
     setBusy(p.id);
     try {
-      const url = await changePlan(p.id);
+      const url = await changePlan(p.id, interval);
       if (url) {
         window.location.assign(url); // Stripe Checkout; it brings the user back to /account/plan
         return;
@@ -39,9 +49,9 @@ export function usePlanChange(say: (message: string) => void) {
       say(
         p.id === "FREE" && billing.mode === "stripe" && billing.renewsAt
           ? `${PLAN_NAME[billing.plan]} ends on ${longDate(billing.renewsAt)}. Your loops stay.`
-          : p.id === billing.plan
+          : p.id === billing.plan && billing.interval === interval
             ? `You're keeping ${p.name}.`
-            : `You're on ${p.name} now.`,
+            : `You're on ${p.name} now${p.price ? `, billed ${interval === "year" ? "yearly" : "monthly"}` : ""}.`,
       );
     } catch (e) {
       say((e as Error).message);
@@ -72,7 +82,36 @@ export function usePlanChange(say: (message: string) => void) {
     if (!billing) return { label: "Loading…", disabled: true };
 
     const current = billing.plan;
+    // Payments are switched off: plans can't be bought or changed, only given to testers.
+    if (billing.mode === "off") {
+      if (p.id === current) return { label: current === "FREE" ? "Your plan" : "Your tester plan", disabled: true };
+      return { label: "Invite only", disabled: true };
+    }
     const ends = billing.renewsAt ? longDate(billing.renewsAt) : null;
+    // The same plan, billed the other way: monthly to yearly, or back.
+    if (p.id === current && p.price > 0 && !billing.cancelling && billing.interval !== interval) {
+      const yearly = interval === "year";
+      if (confirming === p.id)
+        return {
+          label: yearly ? "Confirm yearly" : "Confirm monthly",
+          emphasis: true,
+          busy: busy === p.id,
+          onClick: () => void run(p),
+          note:
+            billing.mode === "test"
+              ? "Test mode: switches now, no payment."
+              : yearly
+                ? "You're charged for the year now, less what's left of this month."
+                : "Switches now. The unused part of your year comes off your next bills.",
+        };
+      return {
+        label: yearly ? "Switch to yearly" : "Switch to monthly",
+        emphasis: yearly,
+        busy: busy === p.id,
+        disabled: busy !== null && busy !== p.id,
+        onClick: () => setConfirming(p.id),
+      };
+    }
     if (p.id === current) {
       if (!billing.cancelling) return { label: "Your plan", disabled: true };
       return {
@@ -84,8 +123,6 @@ export function usePlanChange(say: (message: string) => void) {
       };
     }
     if (p.id === "FREE" && billing.cancelling) return { label: ends ? `Moving here on ${ends}` : "Moving here", disabled: true };
-    if (billing.mode === "off" && p.price > 0)
-      return { label: `Get ${p.name}`, disabled: true, note: "Payments aren't set up on this server yet." };
 
     const up = planRank(p.id) > planRank(current);
     const label = up ? `Upgrade to ${p.name}` : `Switch to ${p.name}`;
@@ -109,4 +146,24 @@ export function usePlanChange(say: (message: string) => void) {
   };
 
   return { actionFor, billing, signedIn, current: signedIn ? (billing?.plan ?? null) : null };
+}
+
+/** Buying a credit pack: sign up first when signed out; Stripe Checkout, or added at once (test mode). */
+export function useBuyCredits(say: (message: string) => void) {
+  const { status } = useAuth();
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState<string | null>(null);
+  const buy = async (pack: CreditPack) => {
+    if (status !== "signed-in") return navigate("/sign-up", { state: { from: "/pricing#credits" } });
+    setBusy(pack.id);
+    try {
+      const url = await buyCredits(pack.id);
+      if (url) return window.location.assign(url); // back to /account/plan once paid
+      say(`Added ${pack.credits} sample finds. They're used once this month's run out.`);
+    } catch (e) {
+      say((e as Error).message);
+    }
+    setBusy(null);
+  };
+  return { buy, busy };
 }

@@ -15,6 +15,7 @@ import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import {
   ArrowLeft,
   ArrowRight,
+  Blend,
   ExternalLink,
   History,
   LoaderCircle,
@@ -54,6 +55,11 @@ import {
   useNowPlaying,
   type NowPlaying,
 } from "../../lib/now-playing";
+import {
+  connectSpotify,
+  spotifyConfigured,
+  useSpotifySignedIn,
+} from "../../lib/spotify";
 
 /**
  * Song Search: any song's cover, a 30 s preview, its story, credits, sample history
@@ -213,6 +219,47 @@ function PlayPause({ on, size }: { on: boolean; size: number }) {
 }
 
 /** Bars that move with the preview (and breathe gently when it's paused). */
+/**
+ * Full songs through Spotify (lib/spotify): a link to connect it, then a switch
+ * between the full song and the 30 s preview. Nothing without a client ID.
+ */
+function FullSongSwitch({ preview }: { preview: Preview }) {
+  const signedIn = useSpotifySignedIn();
+  const [opening, setOpening] = useState(false);
+  if (!spotifyConfigured) return null;
+  if (!signedIn)
+    return (
+      <button
+        type="button"
+        disabled={opening}
+        onClick={() => {
+          setOpening(true);
+          connectSpotify().catch(() => setOpening(false));
+        }}
+        className="transition-colors hover:text-[#1ed760]"
+      >
+        {opening ? "Opening Spotify…" : "Play full songs"}
+      </button>
+    );
+  const on = preview.fullSongs;
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      onClick={() => preview.setFullSongs(!on)}
+      title={on ? "Full songs from Spotify: on" : "Full songs from Spotify: off"}
+      className={`inline-flex items-center gap-1.5 transition-colors ${on ? "text-[#1ed760]" : "hover:text-paper"}`}
+    >
+      <span
+        aria-hidden
+        className={`size-1.5 rounded-full ${on ? "bg-[#1ed760]" : "bg-paper/30"}`}
+      />
+      Full song
+    </button>
+  );
+}
+
 function Bars({
   preview,
   active,
@@ -358,7 +405,7 @@ function ResultCard({
           {song.preview && (
             <button
               type="button"
-              aria-label={on ? "Pause preview" : "Play preview"}
+              aria-label={`${on ? "Pause" : "Play"} ${preview.isFull(song.preview) ? "song" : "preview"}`}
               onClick={(e) => {
                 e.stopPropagation();
                 preview.toggle(song.preview!, song);
@@ -493,10 +540,14 @@ function SongDetail({
     };
   }, [timed, url, song, key]);
 
-  const syncing = timed && !!url && sync?.key !== key;
-  const offset = sync?.key === key ? sync.offset : null;
+  // The full song (Spotify) runs on the song's own clock: the lyrics follow it as is.
+  const whole = !!url && preview.isFull(url);
+  const syncing = timed && !!url && !whole && sync?.key !== key;
+  const offset = whole ? 0 : sync?.key === key ? sync.offset : null;
   const synced = offset !== null && !!url;
-  const pos = url ? preview.position(url) : { t: 0, d: 30 };
+  const pos = url
+    ? preview.position(url, whole ? (song.duration ?? 30) : 30)
+    : { t: 0, d: 30 };
   const {
     running: clockRunning,
     getTime: clockTime,
@@ -548,7 +599,7 @@ function SongDetail({
   const motionState = useRef({ beat: 0, angle: 0, speed: 0 });
   const { fraction, signal } = preview;
   // The cover behind the whole app while this page is open (see NowPlayingLayer).
-  useBackdrop(song.artwork, coverRef);
+  useBackdrop(song.artwork, coverRef, url);
   useFrame((dt) => {
     const m = motionState.current;
     m.beat = on ? signal.current.kick : approach(m.beat, 0, dt, 220);
@@ -572,8 +623,12 @@ function SongDetail({
     ? "Syncing to the preview…"
     : following
       ? on
-        ? "Live with the preview"
-        : `Preview plays ${mmss(offset!)}–${mmss(offset! + pos.d)}`
+        ? whole
+          ? "Live with the song"
+          : "Live with the preview"
+        : whole
+          ? "Tap a line to play from there"
+          : `Preview plays ${mmss(offset!)}–${mmss(offset! + pos.d)}`
       : timed
         ? clockRunning
           ? "Reading along at the song's timing"
@@ -714,7 +769,15 @@ function SongDetail({
                     transition={{ duration: 0.12 }}
                     onClick={playPreview}
                     className="grid size-14 shrink-0 place-items-center rounded-full bg-paper text-ink transition-colors duration-300 hover:bg-white"
-                    aria-label={on ? "Pause preview" : "Play preview"}
+                    aria-label={
+                      whole
+                        ? on
+                          ? "Pause song"
+                          : "Play song"
+                        : on
+                          ? "Pause preview"
+                          : "Play preview"
+                    }
                   >
                     <PlayPause on={on} size={20} />
                   </motion.button>
@@ -727,7 +790,7 @@ function SongDetail({
                 <div
                   role="slider"
                   tabIndex={0}
-                  aria-label="Preview position"
+                  aria-label={whole ? "Song position" : "Preview position"}
                   aria-valuemin={0}
                   aria-valuemax={Math.round(pos.d)}
                   aria-valuenow={Math.round(pos.t)}
@@ -771,13 +834,23 @@ function SongDetail({
                 <div className="mt-1.5 flex items-center justify-between text-[11px] tabular-nums text-paper/40">
                   <span>
                     <span ref={clockText}>0:00 / {mmss(pos.d)}</span>
-                    {synced && (
+                    {synced && !whole && (
                       <span className="ml-2 text-paper/30">
                         · {mmss(offset!)} into the song
                       </span>
                     )}
                   </span>
                   <span className="flex items-center gap-3">
+                    {url && (
+                      <Link
+                        to="/blend"
+                        state={{ song }}
+                        className="inline-flex items-center gap-1 text-mint/80 transition-colors hover:text-mint"
+                      >
+                        <Blend size={11} /> Blend it
+                      </Link>
+                    )}
+                    <FullSongSwitch preview={preview} />
                     {song.appleUrl && (
                       <a
                         href={song.appleUrl}
@@ -800,6 +873,12 @@ function SongDetail({
                     </a>
                   </span>
                 </div>
+                {(preview.notice ||
+                  (on && whole && preview.where === "app")) && (
+                  <p className="mt-2 text-xs text-paper/45">
+                    {preview.notice ?? "Playing on your Spotify app"}
+                  </p>
+                )}
               </motion.div>
             )}
 

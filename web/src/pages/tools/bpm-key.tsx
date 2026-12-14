@@ -10,6 +10,7 @@ import { formatBytes } from "../../lib/sonoscope";
 import { bpmKeyExcerpt, findBpmKey, type BpmKey } from "../../lib/song-api";
 import { useAuth } from "../../lib/auth-context";
 import { track } from "../../lib/analytics";
+import { askUploadConsent } from "../../lib/upload-consent";
 
 /**
  * Free BPM and key finder: open to everyone, no account. Tempo and key from the mix
@@ -55,6 +56,7 @@ export default function BpmKeyPage() {
       return setStatus({ step: "error", file, message: "That doesn't look like an audio file." });
     if (file.size > MAX_BYTES)
       return setStatus({ step: "error", file, message: `That file is ${formatBytes(file.size)}. The limit is 100 MB.` });
+    if (!(await askUploadConsent())) return;
     setStatus({ step: "working", file, phase: "reading" });
     try {
       const ctx = new AudioContext();
